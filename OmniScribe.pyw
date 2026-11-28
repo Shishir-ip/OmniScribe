@@ -1,0 +1,813 @@
+"""OmniScribe 1.0 — free voice typing for Windows, any language, Win+H-style pill.
+
+- Record hotkey (default F8) or tap the mic: speak, tap again -> types at cursor.
+- Open hotkey (default Shift+Win+H): show/hide the pill.
+- The pill is a NON-ACTIVATING layered overlay with TRUE per-pixel alpha
+  (UpdateLayeredWindow): perfectly smooth edges, soft shadow, real glow.
+  No Tk image rendering (fixes the tcl86t.dll crash of 1.2).
+- Clicking the pill never steals focus from your text box.
+- 60 fps visualizer with per-bar attack/decay smoothing.
+- Mic button: neutral when idle, vivid blue while recording, amber while busy.
+- X hides to tray; tray menu: Show / Settings / Exit. Esc cancels recording.
+- Double-clicking the app again while it runs shows the pill (no silent exit).
+Uses ChatGPT's public transcribe endpoint with anonymous cookies (no login).
+Note: unofficial endpoint, may change or rate-limit at any time.
+"""
+
+import audioop
+import ctypes
+import faulthandler
+import json
+import math
+import os
+import queue
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import uuid
+
+import keyboard
+import numpy as np
+import pyperclip
+import sounddevice as sd
+import tkinter as tk
+from curl_cffi import CurlMime, requests
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+import pystray
+
+SAMPLE_RATE = 48000
+ENDPOINT = "https://chatgpt.com/backend-api/transcribe"
+DEFAULT_HOTKEY = "f8"
+DEFAULT_OPEN_HOTKEY = "shift+windows+h"
+CANCEL_KEY = "esc"
+IPC_PORT = 47613
+
+CONFIG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "OmniScribe")
+CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
+LOG_PATH = os.path.join(CONFIG_DIR, "omniscribe.log")
+STARTUP_LNK = os.path.join(
+    os.environ.get("APPDATA", ""),
+    r"Microsoft\Windows\Start Menu\Programs\Startup\OmniScribe.lnk",
+)
+
+PILL_RGB = (24, 24, 29)
+FG = (242, 242, 246)
+DIM = (154, 154, 164)
+ACCENT = (79, 140, 255)
+OK = (48, 209, 88)
+ERR = (255, 69, 58)
+BUSY = (255, 214, 10)
+
+W, H, S = 284, 74, 3          # logical size + supersample factor
+BODY = (4, 3, W - 4, H - 7)   # capsule box
+CY = 35                       # vertical center of content
+MIC = (36, CY, 23)            # cx, cy, r
+GEAR = (230, CY)
+CLOSE = (258, CY)
+NBARS = 7
+
+_FONT_CACHE = {}
+
+
+def font(size, bold=False):
+    key = (size, bold)
+    if key not in _FONT_CACHE:
+        path = r"C:\Windows\Fonts\segoeuib.ttf" if bold else r"C:\Windows\Fonts\segoeui.ttf"
+        try:
+            _FONT_CACHE[key] = ImageFont.truetype(path, size * S)
+        except Exception:
+            _FONT_CACHE[key] = ImageFont.load_default()
+    return _FONT_CACHE[key]
+
+
+def load_config():
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        pass
+    # migrate settings from the old VoiceType name, if present
+    try:
+        old = os.path.join(os.environ.get("APPDATA", ""), "VoiceType", "config.json")
+        with open(old, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+        save_config(cfg)
+        return cfg
+    except Exception:
+        return {}
+
+
+def save_config(cfg):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+
+
+def set_autostart(enable):
+    if enable:
+        if getattr(sys, "frozen", False):
+            target, args = sys.executable, ""
+            workdir = os.path.dirname(sys.executable)
+        else:
+            target = sys.executable.replace("python.exe", "pythonw.exe")
+            args = '"%s"' % os.path.abspath(__file__)
+            workdir = os.path.dirname(os.path.abspath(__file__))
+        ps = (
+            "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');"
+            "$s.TargetPath='%s'; $s.Arguments='%s'; $s.WorkingDirectory='%s'; $s.Save()"
+            % (STARTUP_LNK, target, args, workdir)
+        )
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                       capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    else:
+        if os.path.exists(STARTUP_LNK):
+            os.remove(STARTUP_LNK)  # only removes this app's own shortcut
+
+
+def tray_image():
+    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse([2, 2, 62, 62], fill=ACCENT)
+    d.rounded_rectangle([26, 12, 38, 34], radius=6, fill="white")
+    d.arc([20, 22, 44, 44], start=0, end=180, fill="white", width=3)
+    d.line([32, 44, 32, 50], fill="white", width=3)
+    d.line([25, 51, 39, 51], fill="white", width=3)
+    return img
+
+
+# ---------------- Win32 layered window (true per-pixel alpha) ----------------
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [("biSize", ctypes.c_uint32), ("biWidth", ctypes.c_int32),
+                ("biHeight", ctypes.c_int32), ("biPlanes", ctypes.c_uint16),
+                ("biBitCount", ctypes.c_uint16), ("biCompression", ctypes.c_uint32),
+                ("biSizeImage", ctypes.c_uint32), ("biXPelsPerMeter", ctypes.c_int32),
+                ("biYPelsPerMeter", ctypes.c_int32), ("biClrUsed", ctypes.c_uint32),
+                ("biClrImportant", ctypes.c_uint32)]
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+class _SIZE(ctypes.Structure):
+    _fields_ = [("cx", ctypes.c_long), ("cy", ctypes.c_long)]
+
+
+class _BLENDFUNCTION(ctypes.Structure):
+    _fields_ = [("BlendOp", ctypes.c_ubyte), ("BlendFlags", ctypes.c_ubyte),
+                ("SourceConstantAlpha", ctypes.c_ubyte), ("AlphaFormat", ctypes.c_ubyte)]
+
+
+class LayeredSurface:
+    """Pushes RGBA PIL frames to a WS_EX_LAYERED window via UpdateLayeredWindow."""
+
+    def __init__(self, hwnd, w, h):
+        self.hwnd, self.w, self.h = hwnd, w, h
+        u = ctypes.windll.user32
+        g = ctypes.windll.gdi32
+        u.UpdateLayeredWindow.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(_POINT),
+            ctypes.POINTER(_SIZE), ctypes.c_void_p, ctypes.POINTER(_POINT),
+            ctypes.c_uint32, ctypes.POINTER(_BLENDFUNCTION), ctypes.c_uint32]
+        u.UpdateLayeredWindow.restype = ctypes.c_int
+        u.GetDC.argtypes = [ctypes.c_void_p]
+        u.GetDC.restype = ctypes.c_void_p
+        g.CreateCompatibleDC.argtypes = [ctypes.c_void_p]
+        g.CreateCompatibleDC.restype = ctypes.c_void_p
+        g.CreateDIBSection.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint,
+            ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_uint32]
+        g.CreateDIBSection.restype = ctypes.c_void_p
+        g.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        g.SelectObject.restype = ctypes.c_void_p
+
+        self.screen_dc = u.GetDC(None)
+        self.mem_dc = g.CreateCompatibleDC(self.screen_dc)
+        bmi = _BITMAPINFOHEADER()
+        bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+        bmi.biWidth, bmi.biHeight = w, -h  # top-down
+        bmi.biPlanes, bmi.biBitCount = 1, 32
+        self.bits = ctypes.c_void_p()
+        self.hbmp = g.CreateDIBSection(self.mem_dc, ctypes.byref(bmi), 0,
+                                       ctypes.byref(self.bits), None, 0)
+        if not self.hbmp or not self.bits:
+            raise RuntimeError("CreateDIBSection failed")
+        g.SelectObject(self.mem_dc, self.hbmp)
+        self.size = _SIZE(w, h)
+        self.src = _POINT(0, 0)
+        self.blend = _BLENDFUNCTION(0, 0, 255, 1)  # AC_SRC_OVER, AC_SRC_ALPHA
+
+    def update(self, rgba_img):
+        a = np.asarray(rgba_img, dtype=np.uint8)
+        alpha = a[..., 3:4].astype(np.uint16)
+        out = np.empty_like(a)
+        out[..., :3] = (a[..., :3].astype(np.uint16) * alpha // 255).astype(np.uint8)
+        out[..., 3] = a[..., 3]
+        bgra = out[..., [2, 1, 0, 3]].tobytes()
+        ctypes.memmove(self.bits, bgra, self.w * self.h * 4)
+        ok = ctypes.windll.user32.UpdateLayeredWindow(
+            self.hwnd, self.screen_dc, None, ctypes.byref(self.size),
+            self.mem_dc, ctypes.byref(self.src), 0, ctypes.byref(self.blend), 2)
+        if not ok:
+            raise RuntimeError("UpdateLayeredWindow failed: %d"
+                               % ctypes.windll.kernel32.GetLastError())
+
+
+class Transcriber:
+    """Anonymous ChatGPT session; re-created once if a request is rejected."""
+
+    def __init__(self):
+        self.session = None
+
+    def _new_session(self):
+        s = requests.Session(impersonate="chrome")
+        s.get("https://chatgpt.com/", timeout=30)
+        return s
+
+    def transcribe(self, webm_bytes):
+        last_err = "unknown error"
+        for _ in range(2):
+            try:
+                if self.session is None:
+                    self.session = self._new_session()
+                did = self.session.cookies.get("oai-did") or str(uuid.uuid4())
+                mime = CurlMime()
+                mime.addpart("file", content_type="audio/webm",
+                             filename="audio.webm", data=webm_bytes)
+                r = self.session.post(
+                    ENDPOINT,
+                    headers={
+                        "oai-device-id": did,
+                        "oai-language": "en-US",
+                        "origin": "https://chatgpt.com",
+                        "referer": "https://chatgpt.com/",
+                        "accept": "*/*",
+                    },
+                    multipart=mime,
+                    timeout=90,
+                )
+                if r.status_code == 200:
+                    return (r.json().get("text") or "").strip()
+                last_err = "HTTP %d" % r.status_code
+            except Exception as e:
+                last_err = str(e)[:60]
+            self.session = None
+        raise RuntimeError(last_err)
+
+
+def encode_webm(pcm_s16_bytes):
+    p = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error",
+         "-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", "1", "-i", "pipe:0",
+         "-c:a", "libopus", "-b:a", "32k", "-f", "webm", "pipe:1"],
+        input=pcm_s16_bytes, capture_output=True,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    if p.returncode != 0 or not p.stdout:
+        raise RuntimeError("ffmpeg failed (is it installed?)")
+    return p.stdout
+
+
+def paste_text(text):
+    try:
+        old = pyperclip.paste()
+    except Exception:
+        old = ""
+    pyperclip.copy(text)
+    time.sleep(0.05)
+    keyboard.send("ctrl+v")
+
+    def restore():
+        time.sleep(1.2)
+        try:
+            if pyperclip.paste() == text:
+                pyperclip.copy(old)
+        except Exception:
+            pass
+
+    threading.Thread(target=restore, daemon=True).start()
+
+
+class App:
+    def __init__(self):
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+
+        self.cfg = load_config()
+        self.hotkey = self.cfg.get("hotkey", DEFAULT_HOTKEY)
+        self.open_hotkey = self.cfg.get("open_hotkey", DEFAULT_OPEN_HOTKEY)
+        self.q = queue.Queue()
+        self.state = "idle"
+        self.frames = []
+        self.stream = None
+        self.raw_level = 0.0
+        self.bar_levels = [0.0] * NBARS
+        self.transcriber = Transcriber()
+        self.target_hwnd = None
+        self.hover = None
+        self._drag = None
+        self._status_until = 0
+        self._status = ("", "")
+        self.visible = True
+
+        self.root = tk.Tk()
+        self.root.title("OmniScribe")
+        self.root.overrideredirect(True)
+        self.root.attributes("-topmost", True)
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        self.root.geometry("%dx%d+%d+%d" % (W, H, (sw - W) // 2, sh - H - 70))
+        self.root.bind("<Motion>", self._on_motion)
+        self.root.bind("<Leave>", lambda e: self._set_hover(None))
+        self.root.bind("<Button-1>", self._on_click)
+        self.root.bind("<B1-Motion>", self._on_drag)
+        self.root.bind("<ButtonRelease-1>", lambda e: setattr(self, "_drag", None))
+
+        # Layered + non-activating + tool window: smooth alpha, no focus steal,
+        # no alt-tab entry. Tk is used ONLY for events/settings, never drawing.
+        self.root.update_idletasks()
+        u = ctypes.windll.user32
+        self.hwnd = u.GetParent(self.root.winfo_id())
+        ex = u.GetWindowLongPtrW(self.hwnd, -20)
+        u.SetWindowLongPtrW(self.hwnd, -20,
+                            ex | 0x00080000 | 0x08000000 | 0x00000080)
+        self.surface = LayeredSurface(self.hwnd, W, H)
+        self._build_static_layers()
+
+        self._register_hotkeys()
+        self._start_tray()
+        self._start_ipc()
+        self.root.after(16, self.tick)
+
+    # ---------- static pre-rendered layers ----------
+    def _grad_round(self, img, box, radius, top, bottom, alpha=255):
+        x0, y0, x1, y1 = [int(v * S) for v in box]
+        w, h = x1 - x0, y1 - y0
+        if w <= 0 or h <= 0:
+            return
+        t = np.linspace(0.0, 1.0, h)[:, None, None]
+        grad = (np.array(top) * (1 - t) + np.array(bottom) * t).astype(np.uint8)
+        grad = np.repeat(grad, w, axis=1)
+        rgba = np.dstack([grad, np.full((h, w, 1), alpha, np.uint8)])
+        im = Image.fromarray(rgba, "RGBA")
+        mask = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, w - 1, h - 1],
+                                               radius=int(radius * S), fill=255)
+        img.paste(im, (x0, y0), mask)
+
+    def _build_static_layers(self):
+        r = (BODY[3] - BODY[1]) / 2
+        # soft drop shadow (real alpha makes this possible)
+        sh = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
+        ImageDraw.Draw(sh).rounded_rectangle(
+            [BODY[0] * S, (BODY[1] + 5) * S, BODY[2] * S, (BODY[3] + 5) * S],
+            radius=int(r * S), fill=(0, 0, 0, 110))
+        sh = sh.filter(ImageFilter.GaussianBlur(3 * S))
+        # capsule body + hairline rim
+        body = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
+        self._grad_round(body, BODY, r, (43, 43, 51), (21, 21, 26))
+        ImageDraw.Draw(body).rounded_rectangle(
+            [BODY[0] * S, BODY[1] * S, BODY[2] * S, BODY[3] * S],
+            radius=int(r * S), outline=(255, 255, 255, 28), width=S)
+        self.base = Image.alpha_composite(sh, body)
+        # cached blue glow behind the mic (listening)
+        glow = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
+        ImageDraw.Draw(glow).ellipse([8 * S, 7 * S, 64 * S, 63 * S],
+                                     fill=ACCENT + (100,))
+        self.glow = glow.filter(ImageFilter.GaussianBlur(5 * S))
+
+    # ---------- hotkeys / tray / ipc ----------
+    def _register_hotkeys(self):
+        keyboard.add_hotkey(self.hotkey, lambda: self.q.put("toggle"), suppress=True)
+        try:
+            keyboard.add_hotkey(self.open_hotkey, lambda: self.q.put("showhide"),
+                                suppress=True)
+        except Exception:
+            pass
+        keyboard.add_hotkey(CANCEL_KEY, lambda: self.q.put("cancel"))
+
+    def _start_tray(self):
+        menu = pystray.Menu(
+            pystray.MenuItem("Show OmniScribe", lambda: self.q.put("show"), default=True),
+            pystray.MenuItem("Settings", lambda: self.q.put("settings")),
+            pystray.MenuItem("Exit", lambda: self.q.put("quit")),
+        )
+        self.tray = pystray.Icon("OmniScribe", tray_image(), "OmniScribe", menu)
+        threading.Thread(target=self.tray.run, daemon=True).start()
+
+    def _start_ipc(self):
+        """Second app launch sends 'show' here instead of silently exiting."""
+        def serve():
+            try:
+                srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                srv.bind(("127.0.0.1", IPC_PORT))
+                srv.listen(2)
+                while True:
+                    conn, _ = srv.accept()
+                    try:
+                        conn.recv(16)
+                        self.q.put("show")
+                    finally:
+                        conn.close()
+            except Exception:
+                pass
+        threading.Thread(target=serve, daemon=True).start()
+
+    def show_pill(self):
+        self.root.deiconify()
+        self.root.attributes("-topmost", True)
+        self.root.lift()
+        self.visible = True
+
+    def hide_pill(self):
+        if self.state == "listening":
+            self.stop_rec(cancel=True)
+        self.root.withdraw()
+        self.visible = False
+
+    # ---------- mouse ----------
+    def _region(self, x, y):
+        if (x - MIC[0]) ** 2 + (y - MIC[1]) ** 2 <= (MIC[2] + 2) ** 2:
+            return "mic"
+        if (x - GEAR[0]) ** 2 + (y - GEAR[1]) ** 2 <= 15 ** 2:
+            return "gear"
+        if (x - CLOSE[0]) ** 2 + (y - CLOSE[1]) ** 2 <= 13 ** 2:
+            return "close"
+        return None
+
+    def _set_hover(self, region):
+        if region != self.hover:
+            self.hover = region
+            self.root.config(cursor="hand2" if region else "")
+
+    def _on_motion(self, e):
+        self._set_hover(self._region(e.x, e.y))
+
+    def _on_click(self, e):
+        r = self._region(e.x, e.y)
+        if r == "mic":
+            self.q.put("toggle")
+        elif r == "gear":
+            self.open_settings()
+        elif r == "close":
+            self.hide_pill()
+        else:
+            self._drag = (e.x_root - self.root.winfo_x(),
+                          e.y_root - self.root.winfo_y())
+
+    def _on_drag(self, e):
+        if self._drag:
+            self.root.geometry("+%d+%d" % (e.x_root - self._drag[0],
+                                           e.y_root - self._drag[1]))
+
+    # ---------- drawing helpers ----------
+    def _mic_glyph(self, color):
+        d = self.d
+        d.rounded_rectangle([31 * S, 20 * S, 41 * S, 37 * S], radius=5 * S, fill=color)
+        d.arc([27 * S, 28 * S, 45 * S, 46 * S], start=0, end=180,
+              fill=color, width=int(2.4 * S))
+        d.line([36 * S, 46 * S, 36 * S, 50 * S], fill=color, width=int(2.4 * S))
+        d.line([30 * S, 50 * S, 42 * S, 50 * S], fill=color, width=int(2.4 * S))
+
+    def _gear_icon(self, cx, cy, color):
+        d = self.d
+        cx, cy = cx * S, cy * S
+        r = 7.0 * S
+        for k in range(8):
+            a = k * math.pi / 4
+            tx = cx + math.cos(a) * (r + 1.1 * S)
+            ty = cy + math.sin(a) * (r + 1.1 * S)
+            d.ellipse([tx - 2.0 * S, ty - 2.0 * S, tx + 2.0 * S, ty + 2.0 * S],
+                      fill=color)
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=color)
+        d.ellipse([cx - 3.1 * S, cy - 3.1 * S, cx + 3.1 * S, cy + 3.1 * S],
+                  fill=PILL_RGB)
+
+    def _text(self, s, cx, cy, color, size=10, bold=False):
+        self.d.text((cx * S, cy * S), s, font=font(size, bold), fill=color,
+                  anchor="mm")
+
+    def render(self, t):
+        self.img = self.base.copy()
+        listening = self.state == "listening"
+        busy = self.state == "busy"
+
+        if listening:
+            self.img = Image.alpha_composite(self.img, self.glow)
+        self.d = ImageDraw.Draw(self.img)
+
+        # mic button: neutral idle / vivid blue recording / dim busy
+        if listening:
+            top, bot = (96, 165, 250), (37, 99, 235)
+        elif self.hover == "mic":
+            top, bot = (60, 60, 70), (46, 46, 54)
+        else:
+            top, bot = (52, 52, 61), (39, 39, 46)
+        self._grad_round(self.img, (MIC[0] - MIC[2], MIC[1] - MIC[2],
+                                    MIC[0] + MIC[2], MIC[1] + MIC[2]),
+                         MIC[2], top, bot)
+        self.d = ImageDraw.Draw(self.img)
+
+        if listening:
+            r = 26 + 1.5 * math.sin(t * 4)
+            a = int(130 + 70 * math.sin(t * 4))
+            self.d.ellipse([(MIC[0] - r) * S, (MIC[1] - r) * S,
+                            (MIC[0] + r) * S, (MIC[1] + r) * S],
+                           outline=ACCENT + (a,), width=int(1.6 * S))
+            self.d.rounded_rectangle([29 * S, 28 * S, 43 * S, 42 * S],
+                                     radius=3 * S, fill=(255, 255, 255))
+        elif busy:
+            self.d.arc([10 * S, 9 * S, 62 * S, 61 * S],
+                       start=(t * 260) % 360, extent=110,
+                       fill=BUSY + (230,), width=int(2.4 * S))
+            self._mic_glyph((200, 200, 210))
+        else:
+            self._mic_glyph(FG)
+
+        # center content
+        if listening:
+            for i in range(NBARS):
+                h = 6 + self.bar_levels[i] * 42
+                x = 88 + i * 15
+                self._grad_round(self.img, (x, CY - h / 2, x + 6, CY + h / 2),
+                                 3, (147, 197, 253), (59, 130, 246))
+        elif busy:
+            dots = "." * (1 + int(t * 2) % 3)
+            self._text("Transcribing" + dots, 146, CY, BUSY, 10, True)
+        elif self._status and t < self._status_until:
+            txt, col = self._status
+            self._text(txt, 146, CY, col, 10, True)
+            if txt == "Typed":  # vector checkmark (Segoe UI has no U+2713 glyph)
+                self.d.line([(168 * S, CY * S), (172 * S, (CY + 4) * S),
+                             (180 * S, (CY - 5) * S)], fill=col,
+                            width=int(2.2 * S), joint="curve")
+        else:
+            self._text("Tap mic or press %s" % self.hotkey.upper(),
+                       146, CY, DIM, 10)
+
+        # gear + close
+        self._gear_icon(GEAR[0], GEAR[1], FG if self.hover == "gear" else DIM)
+        cc = ERR if self.hover == "close" else DIM
+        self.d.line([(CLOSE[0] - 6) * S, (CY - 6) * S,
+                     (CLOSE[0] + 6) * S, (CY + 6) * S], fill=cc,
+                    width=int(2.2 * S), joint="curve")
+        self.d.line([(CLOSE[0] + 6) * S, (CY - 6) * S,
+                     (CLOSE[0] - 6) * S, (CY + 6) * S], fill=cc,
+                    width=int(2.2 * S), joint="curve")
+
+        small = self.img.resize((W, H), Image.LANCZOS)
+        self.surface.update(small)
+
+    # ---------- recording ----------
+    def start_rec(self):
+        if not self.visible:
+            self.show_pill()
+        self.target_hwnd = ctypes.windll.user32.GetForegroundWindow()
+        self.frames = []
+        self.raw_level = 0.0
+        self.bar_levels = [0.0] * NBARS
+
+        def cb(indata, frames, t, status):
+            data = bytes(indata)
+            self.frames.append(data)
+            try:
+                self.raw_level = audioop.rms(data, 2) / 32768.0
+            except Exception:
+                pass
+
+        try:
+            self.stream = sd.RawInputStream(samplerate=SAMPLE_RATE, channels=1,
+                                            dtype="int16", callback=cb)
+            self.stream.start()
+        except Exception as e:
+            self._flash("Mic error: %s" % str(e)[:32], ERR, 4)
+            return
+        self.state = "listening"
+
+    def _restore_target(self):
+        u = ctypes.windll.user32
+        if self.target_hwnd and u.IsWindow(self.target_hwnd):
+            if u.GetForegroundWindow() != self.target_hwnd:
+                fg = u.GetForegroundWindow()
+                tid = u.GetWindowThreadProcessId(fg, None)
+                our = ctypes.windll.kernel32.GetCurrentThreadId()
+                u.AttachThreadInput(our, tid, True)
+                u.SetForegroundWindow(self.target_hwnd)
+                u.AttachThreadInput(our, tid, False)
+
+    def stop_rec(self, cancel=False):
+        try:
+            self.stream.stop()
+            self.stream.close()
+        except Exception:
+            pass
+        self.stream = None
+        if cancel:
+            self.frames = []
+            self.state = "idle"
+            return
+        pcm = b"".join(self.frames)
+        self.frames = []
+        if len(pcm) < SAMPLE_RATE * 2 * 0.4:
+            self.state = "idle"
+            self._flash("Too short — try again", DIM)
+            return
+        self.state = "busy"
+        threading.Thread(target=self.worker, args=(pcm,), daemon=True).start()
+
+    def worker(self, pcm):
+        try:
+            text = self.transcriber.transcribe(encode_webm(pcm))
+            if not text:
+                self.q.put(("done", "No speech detected", None))
+                return
+            self._restore_target()
+            paste_text(text)
+            self.q.put(("done", None, text))
+        except Exception as e:
+            self.q.put(("done", "Error: %s" % str(e)[:34], None))
+
+    def _flash(self, text, color, secs=2.5):
+        self._status = (text, color)
+        self._status_until = time.time() + secs
+
+    # ---------- settings ----------
+    def open_settings(self):
+        win = tk.Toplevel(self.root)
+        win.title("OmniScribe settings")
+        win.configure(bg="#1b1b20")
+        win.geometry("340x345+%d+%d" % (max(0, self.root.winfo_x() - 40),
+                                       max(0, self.root.winfo_y() - 355)))
+        win.attributes("-topmost", True)
+        win.resizable(False, False)
+
+        def entry(label, hint, value):
+            tk.Label(win, text=label, fg="#f2f2f6", bg="#1b1b20",
+                     font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=16,
+                                                         pady=(12, 2))
+            e = tk.Entry(win, bg="#2c2c33", fg="#f2f2f6", insertbackground="#f2f2f6",
+                         relief="flat", font=("Segoe UI", 11))
+            e.insert(0, value)
+            e.pack(fill="x", padx=16, ipady=4)
+            tk.Label(win, text=hint, fg="#9a9aa4", bg="#1b1b20",
+                     font=("Segoe UI", 8)).pack(anchor="w", padx=16, pady=(2, 0))
+            return e
+
+        rec = entry("Record start / stop hotkey", "e.g.  f8  ·  f9  ·  ctrl+alt+space",
+                    self.hotkey)
+        opn = entry("Show / hide pill hotkey", "e.g.  shift+windows+h  ·  ctrl+shift+v",
+                    self.open_hotkey)
+
+        autostart = tk.BooleanVar(value=os.path.exists(STARTUP_LNK))
+        tk.Checkbutton(win, text="Start with Windows", variable=autostart,
+                       fg="#f2f2f6", bg="#1b1b20", selectcolor="#2c2c33",
+                       activebackground="#1b1b20", activeforeground="#f2f2f6",
+                       font=("Segoe UI", 9), relief="flat").pack(anchor="w",
+                                                                  padx=12, pady=(8, 0))
+        err = tk.Label(win, text="", fg="#ff453a", bg="#1b1b20", font=("Segoe UI", 8))
+        err.pack(anchor="w", padx=16)
+
+        def apply():
+            new_rec = rec.get().strip().lower()
+            new_opn = opn.get().strip().lower()
+            try:
+                keyboard.add_hotkey(new_rec, lambda: self.q.put("toggle"),
+                                    suppress=True)
+            except Exception:
+                err.config(text="Invalid record hotkey")
+                return
+            try:
+                keyboard.add_hotkey(new_opn, lambda: self.q.put("showhide"),
+                                    suppress=True)
+            except Exception:
+                keyboard.remove_hotkey(new_rec)
+                err.config(text="Invalid show/hide hotkey")
+                return
+            for old in (self.hotkey, self.open_hotkey):
+                try:
+                    keyboard.remove_hotkey(old)
+                except Exception:
+                    pass
+            self.hotkey, self.open_hotkey = new_rec, new_opn
+            self.cfg["hotkey"], self.cfg["open_hotkey"] = new_rec, new_opn
+            save_config(self.cfg)
+            try:
+                set_autostart(autostart.get())
+            except Exception:
+                pass
+            win.destroy()
+
+        tk.Button(win, text="Save", command=apply, bg="#4f8cff", fg="#ffffff",
+                  relief="flat", font=("Segoe UI", 10, "bold"),
+                  activebackground="#4f8cff", activeforeground="#ffffff",
+                  cursor="hand2").pack(fill="x", padx=16, pady=(6, 12), ipady=3)
+        win.grab_set()
+        rec.focus_set()
+        win.update_idletasks()
+        self._force_foreground(ctypes.windll.user32.GetParent(win.winfo_id()))
+
+    def _force_foreground(self, hwnd):
+        u = ctypes.windll.user32
+        fg = u.GetForegroundWindow()
+        tid = u.GetWindowThreadProcessId(fg, None)
+        our = ctypes.windll.kernel32.GetCurrentThreadId()
+        u.AttachThreadInput(our, tid, True)
+        u.ShowWindow(hwnd, 9)
+        u.SetForegroundWindow(hwnd)
+        u.AttachThreadInput(our, tid, False)
+
+    # ---------- main loop ----------
+    def tick(self):
+        try:
+            try:
+                while True:
+                    ev = self.q.get_nowait()
+                    if ev == "toggle":
+                        if self.state == "idle":
+                            self.start_rec()
+                        elif self.state == "listening":
+                            self.stop_rec()
+                    elif ev == "cancel":
+                        if self.state == "listening":
+                            self.stop_rec(cancel=True)
+                    elif ev == "showhide":
+                        self.hide_pill() if self.visible else self.show_pill()
+                    elif ev == "show":
+                        self.show_pill()
+                    elif ev == "settings":
+                        self.show_pill()
+                        self.open_settings()
+                    elif ev == "quit":
+                        self.quit()
+                        return
+                    elif isinstance(ev, tuple) and ev[0] == "done":
+                        _, err, _text = ev
+                        self.state = "idle"
+                        if err:
+                            self._flash(err, ERR if err.startswith("Error") else DIM, 4)
+                        else:
+                            self._flash("Typed", OK)
+            except queue.Empty:
+                pass
+
+            t = time.time()
+            if self.state == "listening":
+                inst = min(1.0, self.raw_level * 14.0)
+                for i in range(NBARS):
+                    wave = 0.55 + 0.45 * math.sin(t * 7 + i * 0.9) ** 2
+                    target = inst * wave
+                    lvl = self.bar_levels[i]
+                    if target > lvl:
+                        self.bar_levels[i] = lvl + (target - lvl) * 0.55  # fast attack
+                    else:
+                        self.bar_levels[i] = lvl + (target - lvl) * 0.14  # smooth decay
+            if self.visible:
+                self.render(t)
+        except Exception:
+            with open(LOG_PATH, "a", encoding="utf-8") as f:
+                traceback.print_exc(file=f)
+        self.root.after(16, self.tick)
+
+    def quit(self):
+        try:
+            keyboard.unhook_all_hotkeys()
+        except Exception:
+            pass
+        try:
+            self.tray.stop()
+        except Exception:
+            pass
+        self.root.destroy()
+
+    def run(self):
+        self.root.mainloop()
+
+
+def _signal_existing():
+    try:
+        s = socket.create_connection(("127.0.0.1", IPC_PORT), timeout=0.5)
+        s.sendall(b"show")
+        s.close()
+        return True
+    except OSError:
+        return False
+
+
+if __name__ == "__main__":
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    _logf = open(LOG_PATH, "a", buffering=1, encoding="utf-8")
+    faulthandler.enable(file=_logf)
+    sys.excepthook = lambda t, v, tb: traceback.print_exception(t, v, tb, file=_logf)
+
+    _mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "OmniScribe_SingleInstance")
+    if ctypes.windll.kernel32.GetLastError() == 183:
+        _signal_existing()  # bring the running pill up instead of doing nothing
+        sys.exit(0)
+    App().run()
