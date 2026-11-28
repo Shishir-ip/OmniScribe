@@ -31,7 +31,7 @@ OmniScribe is a **free, open-source speech-to-text dictation app for Windows**. 
 
 - **Type with your voice in any app** — Notepad, Word, Google Docs, WhatsApp, Discord, VS Code, anywhere you can type.
 - **Any language, auto-detected** — speak Bangla, English, Hindi, Arabic, Spanish… no settings needed.
-- **Global hotkeys** — `F8` to start/stop recording, `Shift+Win+H` to show/hide the pill. Both fully remappable.
+- **Global hotkeys** — `F8` to start/stop recording, `Shift+Win+H` to open the pill **and start dictating instantly** (press again to stop & type). Both fully remappable.
 - **Win+H-style floating pill** — smooth anti-aliased capsule with a live 60 fps voice visualizer, soft glow and shadow.
 - **Never steals focus** — clicking the pill keeps your text box selected; text always lands where you were typing.
 - **Manual controls** — tap the mic button to start/stop, `Esc` to cancel, drag the pill anywhere.
@@ -49,8 +49,8 @@ Get the latest version from the **[Releases page](https://github.com/Shishir-ip/
 
 | File | What it is |
 |---|---|
-| `OmniScribeSetup-1.0.0.exe` | **Installer (recommended).** Registers OmniScribe in Settings → Apps, adds a Start Menu shortcut and an uninstaller. |
-| `OmniScribe-Portable-1.0.0.exe` | **Portable.** One file, no install — run it from anywhere, even a USB stick. |
+| `OmniScribeSetup-1.1.0.exe` | **Installer (recommended).** Registers OmniScribe in Settings → Apps, adds a Start Menu shortcut and an uninstaller. |
+| `OmniScribe-Portable-1.1.0.exe` | **Portable.** One file, no install — run it from anywhere, even a USB stick. |
 
 > **Requirement:** [FFmpeg](https://ffmpeg.org/download.html) must be on your PATH (one-time setup, see below). Everything else is bundled.
 
@@ -58,14 +58,14 @@ Get the latest version from the **[Releases page](https://github.com/Shishir-ip/
 
 ### Installer version
 
-1. Download `OmniScribeSetup-1.0.0.exe` from [Releases](https://github.com/Shishir-ip/OmniScribe/releases/latest).
+1. Download `OmniScribeSetup-1.1.0.exe` from [Releases](https://github.com/Shishir-ip/OmniScribe/releases/latest).
 2. Double-click it → Next → Install. No admin rights needed (per-user install).
 3. Launch **OmniScribe** from the Start Menu. The pill appears near the bottom of your screen.
 4. To uninstall: **Settings → Apps → OmniScribe → Uninstall**.
 
 ### Portable version
 
-1. Download `OmniScribe-Portable-1.0.0.exe`.
+1. Download `OmniScribe-Portable-1.1.0.exe`.
 2. Put it in any folder (e.g. `Downloads` or a USB drive) and double-click it. That's it.
 3. The app runs from the tray; launching the file again while it's running simply shows the pill.
 4. To remove it: exit from the tray icon and delete the file.
@@ -87,8 +87,10 @@ OmniScribe uses FFmpeg to encode microphone audio. If you don't have it:
 4. Press **`F8`** again (or tap the blue stop button).
 5. Your words are typed at the cursor. The pill flashes **Typed ✓**. Your original clipboard is restored afterwards.
 
+**One-key flow (v1.1):** press **`Shift+Win+H`** once — the pill opens *and* starts listening immediately. Speak, press it again → your words are typed. No clicking, no second hotkey needed.
+
 - **`Esc`** cancels a recording without typing anything.
-- **`Shift+Win+H`** shows/hides the pill (like Windows Voice Typing).
+- **`Shift+Win+H`** opens the pill and starts dictation; press again to stop and type (like Windows Voice Typing, but one key does everything).
 - **X** on the pill hides it to the tray — the app keeps running.
 - **Tray icon:** double-click = show, right-click = Show / Settings / Exit.
 - **Drag** the pill anywhere on screen.
@@ -100,7 +102,7 @@ Both hotkeys are configurable — this works identically in the **installer and 
 1. Click the **gear icon** on the pill (or tray → Settings).
 2. Edit the two fields:
    - **Record start / stop hotkey** — default `f8`
-   - **Show / hide pill hotkey** — default `shift+windows+h`
+   - **Open + dictate hotkey** — default `shift+windows+h` (shows the pill and starts listening; press again to stop & type)
 3. Click **Save**. Changes apply instantly and persist across restarts.
 
 **Hotkey syntax examples:**
@@ -116,7 +118,7 @@ Both hotkeys are configurable — this works identically in the **installer and 
 > Note: plain `Win+H` is reserved by Windows itself, so the default is `Shift+Win+H`. Pick any free combination you like.
 > Settings are stored in `%APPDATA%\OmniScribe\config.json` — the portable version keeps them there too.
 
-<img src="assets/settings.png" alt="OmniScribe settings dialog for remapping record and show/hide hotkeys" width="340">
+<img src="assets/settings.png" alt="OmniScribe settings dialog for remapping the record and open-and-dictate hotkeys" width="340">
 
 ## How it works
 

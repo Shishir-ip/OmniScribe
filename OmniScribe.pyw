@@ -1,7 +1,8 @@
-"""OmniScribe 1.0 — free voice typing for Windows, any language, Win+H-style pill.
+"""OmniScribe 1.1 — free voice typing for Windows, any language, Win+H-style pill.
 
 - Record hotkey (default F8) or tap the mic: speak, tap again -> types at cursor.
-- Open hotkey (default Shift+Win+H): show/hide the pill.
+- Dictate hotkey (default Shift+Win+H): shows the pill AND starts listening
+  immediately; press again to stop and type. One shortcut, zero clicks.
 - The pill is a NON-ACTIVATING layered overlay with TRUE per-pixel alpha
   (UpdateLayeredWindow): perfectly smooth edges, soft shadow, real glow.
   No Tk image rendering (fixes the tcl86t.dll crash of 1.2).
@@ -525,7 +526,7 @@ class App:
                                      radius=3 * S, fill=(255, 255, 255))
         elif busy:
             self.d.arc([10 * S, 9 * S, 62 * S, 61 * S],
-                       start=(t * 260) % 360, extent=110,
+                       start=(t * 260) % 360, end=(t * 260) % 360 + 110,
                        fill=BUSY + (230,), width=int(2.4 * S))
             self._mic_glyph((200, 200, 210))
         else:
@@ -662,7 +663,8 @@ class App:
 
         rec = entry("Record start / stop hotkey", "e.g.  f8  ·  f9  ·  ctrl+alt+space",
                     self.hotkey)
-        opn = entry("Show / hide pill hotkey", "e.g.  shift+windows+h  ·  ctrl+shift+v",
+        opn = entry("Open + dictate hotkey",
+                    "shows pill & starts listening · e.g.  shift+windows+h",
                     self.open_hotkey)
 
         autostart = tk.BooleanVar(value=os.path.exists(STARTUP_LNK))
@@ -688,7 +690,7 @@ class App:
                                     suppress=True)
             except Exception:
                 keyboard.remove_hotkey(new_rec)
-                err.config(text="Invalid show/hide hotkey")
+                err.config(text="Invalid dictate hotkey")
                 return
             for old in (self.hotkey, self.open_hotkey):
                 try:
@@ -738,7 +740,12 @@ class App:
                         if self.state == "listening":
                             self.stop_rec(cancel=True)
                     elif ev == "showhide":
-                        self.hide_pill() if self.visible else self.show_pill()
+                        # one-key dictation: show pill + start listening;
+                        # press again while listening -> stop and type
+                        if self.state == "idle":
+                            self.start_rec()
+                        elif self.state == "listening":
+                            self.stop_rec()
                     elif ev == "show":
                         self.show_pill()
                     elif ev == "settings":
