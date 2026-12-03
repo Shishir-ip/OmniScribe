@@ -1,8 +1,10 @@
-"""OmniScribe 1.1 — free voice typing for Windows, any language, Win+H-style pill.
+"""OmniScribe 1.2 — free voice typing for Windows, any language, Win+H-style pill.
 
 - Record hotkey (default F8) or tap the mic: speak, tap again -> types at cursor.
 - Dictate hotkey (default Shift+Win+H): shows the pill AND starts listening
   immediately; press again to stop and type. One shortcut, zero clicks.
+- Starts silently in the tray at Windows boot (--background): the pill only
+  appears when you call it with a hotkey, the tray icon, or a manual launch.
 - The pill is a NON-ACTIVATING layered overlay with TRUE per-pixel alpha
   (UpdateLayeredWindow): perfectly smooth edges, soft shadow, real glow.
   No Tk image rendering (fixes the tcl86t.dll crash of 1.2).
@@ -110,11 +112,11 @@ def save_config(cfg):
 def set_autostart(enable):
     if enable:
         if getattr(sys, "frozen", False):
-            target, args = sys.executable, ""
+            target, args = sys.executable, "--background"
             workdir = os.path.dirname(sys.executable)
         else:
             target = sys.executable.replace("python.exe", "pythonw.exe")
-            args = '"%s"' % os.path.abspath(__file__)
+            args = '"%s" --background' % os.path.abspath(__file__)
             workdir = os.path.dirname(os.path.abspath(__file__))
         ps = (
             "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');"
@@ -127,6 +129,25 @@ def set_autostart(enable):
     else:
         if os.path.exists(STARTUP_LNK):
             os.remove(STARTUP_LNK)  # only removes this app's own shortcut
+
+
+def ensure_startup_background():
+    """Older installs created the Startup shortcut without --background;
+    add the flag once so boot launches stay hidden in the tray."""
+    if not os.path.exists(STARTUP_LNK):
+        return
+    ps = (
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('%s');"
+        "if ($s.Arguments -notmatch '--background') {"
+        "$s.Arguments=($s.Arguments + ' --background').Trim(); $s.Save()}"
+        % STARTUP_LNK
+    )
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                       capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+    except Exception:
+        pass
 
 
 def tray_image():
@@ -295,7 +316,7 @@ def paste_text(text):
 
 
 class App:
-    def __init__(self):
+    def __init__(self, start_hidden=False):
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
@@ -344,6 +365,10 @@ class App:
         self._register_hotkeys()
         self._start_tray()
         self._start_ipc()
+        threading.Thread(target=ensure_startup_background, daemon=True).start()
+        if start_hidden:
+            self.root.withdraw()
+            self.visible = False
         self.root.after(16, self.tick)
 
     # ---------- static pre-rendered layers ----------
@@ -545,10 +570,6 @@ class App:
         elif self._status and t < self._status_until:
             txt, col = self._status
             self._text(txt, 146, CY, col, 10, True)
-            if txt == "Typed":  # vector checkmark (Segoe UI has no U+2713 glyph)
-                self.d.line([(168 * S, CY * S), (172 * S, (CY + 4) * S),
-                             (180 * S, (CY - 5) * S)], fill=col,
-                            width=int(2.2 * S), joint="curve")
         else:
             self._text("Tap mic or press %s" % self.hotkey.upper(),
                        146, CY, DIM, 10)
@@ -760,7 +781,7 @@ class App:
                         if err:
                             self._flash(err, ERR if err.startswith("Error") else DIM, 4)
                         else:
-                            self._flash("Typed", OK)
+                            self._flash("Voice Transcribed", OK)
             except queue.Empty:
                 pass
 
@@ -817,4 +838,4 @@ if __name__ == "__main__":
     if ctypes.windll.kernel32.GetLastError() == 183:
         _signal_existing()  # bring the running pill up instead of doing nothing
         sys.exit(0)
-    App().run()
+    App(start_hidden="--background" in sys.argv).run()
