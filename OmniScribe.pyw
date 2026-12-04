@@ -1,7 +1,7 @@
 """OmniScribe 1.3.0 — free voice typing for Windows, any language, Win+H-style pill.
 
 - Record hotkey (default F8) or tap the mic: speak, tap again -> types at cursor.
-- Dictate hotkey (default Shift+Win+H): shows the pill AND starts listening
+- Dictate hotkey (default Shift+H): shows the pill AND starts listening
   immediately; press again to stop and type. One shortcut, zero clicks.
 - Starts silently in the tray at Windows boot (--background): the pill only
   appears when you call it with a hotkey, the tray icon, or a manual launch.
@@ -48,7 +48,7 @@ import pystray
 SAMPLE_RATE = 48000
 ENDPOINT = "https://chatgpt.com/backend-api/transcribe"
 DEFAULT_HOTKEY = "f8"
-DEFAULT_OPEN_HOTKEY = "shift+windows+h"
+DEFAULT_OPEN_HOTKEY = "shift+h"
 CANCEL_KEY = "esc"
 IPC_PORT = 47613
 
@@ -748,7 +748,7 @@ class App:
         rec = entry("Record start / stop hotkey", "e.g.  f8  ·  f9  ·  ctrl+alt+space",
                     self.hotkey)
         opn = entry("Open + dictate hotkey",
-                    "shows pill & starts listening · e.g.  shift+windows+h",
+                    "shows pill & starts listening · e.g.  shift+h",
                     self.open_hotkey)
 
         autostart = tk.BooleanVar(value=os.path.exists(STARTUP_LNK))
