@@ -1,15 +1,15 @@
 [Setup]
 AppId={{D4A9F6C2-3B7E-4F15-9C8D-6E2A1B5F0D94}
 AppName=OmniScribe
-AppVersion=1.2.0
-AppVerName=OmniScribe 1.2.0
+AppVersion=1.3.0
+AppVerName=OmniScribe 1.3.0
 AppPublisher=Shishir-ip
 AppPublisherURL=https://github.com/Shishir-ip/OmniScribe
 AppSupportURL=https://github.com/Shishir-ip/OmniScribe/issues
 DefaultDirName={localappdata}\Programs\OmniScribe
 PrivilegesRequired=lowest
 OutputDir=dist
-OutputBaseFilename=OmniScribeSetup-1.2.0
+OutputBaseFilename=OmniScribeSetup-1.3.0
 SetupIconFile=omniscribe.ico
 UninstallDisplayIcon={app}\OmniScribe.exe
 UninstallDisplayName=OmniScribe

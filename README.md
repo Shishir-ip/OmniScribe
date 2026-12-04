@@ -37,6 +37,7 @@ OmniScribe is a **free, open-source speech-to-text dictation app for Windows**. 
 - **Manual controls** — tap the mic button to start/stop, `Esc` to cancel, drag the pill anywhere.
 - **Tray app** — closes to the system tray, optional Start-with-Windows. Boots **silently in the background**: no pop-up at startup, the pill only appears when you call it with your hotkey.
 - **Free** — no account, no API key, no usage limits of its own.
+- **Zero setup** — no FFmpeg, no extra downloads, no PATH editing. Install (or run the portable EXE) and start speaking.
 - **Two flavors** — proper installer (shows in Settings → Apps, with uninstaller) or a single portable EXE.
 
 | Idle | Listening |
@@ -49,35 +50,26 @@ Get the latest version from the **[Releases page](https://github.com/Shishir-ip/
 
 | File | What it is |
 |---|---|
-| `OmniScribeSetup-1.2.0.exe` | **Installer (recommended).** Registers OmniScribe in Settings → Apps, adds a Start Menu shortcut and an uninstaller. |
-| `OmniScribe-Portable-1.2.0.exe` | **Portable.** One file, no install — run it from anywhere, even a USB stick. |
+| `OmniScribeSetup-1.3.0.exe` | **Installer (recommended).** Registers OmniScribe in Settings → Apps, adds a Start Menu shortcut and an uninstaller. |
+| `OmniScribe-Portable-1.3.0.exe` | **Portable.** One file, no install — run it from anywhere, even a USB stick. |
 
-> **Requirement:** [FFmpeg](https://ffmpeg.org/download.html) must be on your PATH (one-time setup, see below). Everything else is bundled.
+> **No extra setup needed.** Everything is bundled — no FFmpeg, no PATH editing, no dependencies. It works out of the box.
 
 ## Installation
 
 ### Installer version
 
-1. Download `OmniScribeSetup-1.2.0.exe` from [Releases](https://github.com/Shishir-ip/OmniScribe/releases/latest).
+1. Download `OmniScribeSetup-1.3.0.exe` from [Releases](https://github.com/Shishir-ip/OmniScribe/releases/latest).
 2. Double-click it → Next → Install. No admin rights needed (per-user install).
 3. Launch **OmniScribe** from the Start Menu. The pill appears near the bottom of your screen.
 4. To uninstall: **Settings → Apps → OmniScribe → Uninstall**.
 
 ### Portable version
 
-1. Download `OmniScribe-Portable-1.2.0.exe`.
+1. Download `OmniScribe-Portable-1.3.0.exe`.
 2. Put it in any folder (e.g. `Downloads` or a USB drive) and double-click it. That's it.
 3. The app runs from the tray; launching the file again while it's running simply shows the pill.
 4. To remove it: exit from the tray icon and delete the file.
-
-### FFmpeg (one-time, both versions)
-
-OmniScribe uses FFmpeg to encode microphone audio. If you don't have it:
-
-1. Download a Windows build from [ffmpeg.org](https://ffmpeg.org/download.html) (e.g. the "gyan.dev" release build).
-2. Extract it, and add the `bin` folder to your PATH:
-   **Start → "Edit the system environment variables" → Environment Variables → Path → New →** `C:\ffmpeg\bin`
-3. Reopen the app. Verify with `ffmpeg -version` in a terminal.
 
 ## How to use
 
@@ -124,7 +116,7 @@ Both hotkeys are configurable — this works identically in the **installer and 
 ## How it works
 
 ```
-Microphone → WebM/Opus (FFmpeg, same format as the ChatGPT voice button)
+Microphone → WAV (built-in encoder — no FFmpeg or other tools needed)
           → POST https://chatgpt.com/backend-api/transcribe
             (anonymous session cookies + Chrome TLS fingerprint via curl_cffi)
           → text → clipboard + Ctrl+V at your cursor → clipboard restored
@@ -161,7 +153,7 @@ It types via clipboard + Ctrl+V into the focused window. Apps running as adminis
 git clone https://github.com/Shishir-ip/OmniScribe.git
 cd OmniScribe
 pip install -r requirements.txt
-python OmniScribe.pyw          # run directly (needs FFmpeg on PATH)
+python OmniScribe.pyw          # run directly — no extra tools needed
 ```
 
 Build the portable EXE yourself:
@@ -178,7 +170,6 @@ The Inno Setup installer script is in [`build/OmniScribe.iss`](build/OmniScribe.
 
 | Problem | Fix |
 |---|---|
-| Pill says `ffmpeg failed` | Install FFmpeg and add it to PATH (see above), then restart the app. |
 | `HTTP 403` / `Error` flash | The service may be rate-limiting; wait a minute and retry. |
 | Nothing gets typed | Make sure a text box is focused before pressing F8. Admin apps need OmniScribe run as admin. |
 | Hotkey does nothing | Another app may own that combo — pick a different one in Settings. |

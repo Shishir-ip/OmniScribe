@@ -1,4 +1,4 @@
-"""OmniScribe 1.2 — free voice typing for Windows, any language, Win+H-style pill.
+"""OmniScribe 1.3.0 — free voice typing for Windows, any language, Win+H-style pill.
 
 - Record hotkey (default F8) or tap the mic: speak, tap again -> types at cursor.
 - Dictate hotkey (default Shift+Win+H): shows the pill AND starts listening
@@ -13,12 +13,16 @@
 - Mic button: neutral when idle, vivid blue while recording, amber while busy.
 - X hides to tray; tray menu: Show / Settings / Exit. Esc cancels recording.
 - Double-clicking the app again while it runs shows the pill (no silent exit).
+- Zero external dependencies: audio is wrapped as WAV with the stdlib `wave`
+  module (no FFmpeg install required).
 Uses ChatGPT's public transcribe endpoint with anonymous cookies (no login).
 Note: unofficial endpoint, may change or rate-limit at any time.
 """
 
 import audioop
 import ctypes
+import io
+import wave
 import faulthandler
 import json
 import math
@@ -73,6 +77,30 @@ CLOSE = (258, CY)
 NBARS = 7
 
 _FONT_CACHE = {}
+
+# 64-bit correctness: HWND/LPARAM values must be pointer-sized, otherwise
+# e.g. SetWindowPos(hwnd, -1 /*HWND_TOPMOST*/, ...) silently fails.
+_u32 = ctypes.windll.user32
+_u32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int,
+                              ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+_u32.SetWindowPos.restype = ctypes.c_int
+_u32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+_u32.ShowWindow.restype = ctypes.c_int
+_u32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+_u32.IsWindowVisible.restype = ctypes.c_int
+_u32.IsWindow.argtypes = [ctypes.c_void_p]
+_u32.IsWindow.restype = ctypes.c_int
+_u32.GetParent.argtypes = [ctypes.c_void_p]
+_u32.GetParent.restype = ctypes.c_void_p
+_u32.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+_u32.GetWindowLongPtrW.restype = ctypes.c_longlong
+_u32.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_longlong]
+_u32.SetWindowLongPtrW.restype = ctypes.c_longlong
+_u32.GetForegroundWindow.restype = ctypes.c_void_p
+_u32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+_u32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+_u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+_u32.GetSystemMetrics.restype = ctypes.c_int
 
 
 def font(size, bold=False):
@@ -251,7 +279,7 @@ class Transcriber:
         s.get("https://chatgpt.com/", timeout=30)
         return s
 
-    def transcribe(self, webm_bytes):
+    def transcribe(self, wav_bytes):
         last_err = "unknown error"
         for _ in range(2):
             try:
@@ -259,8 +287,8 @@ class Transcriber:
                     self.session = self._new_session()
                 did = self.session.cookies.get("oai-did") or str(uuid.uuid4())
                 mime = CurlMime()
-                mime.addpart("file", content_type="audio/webm",
-                             filename="audio.webm", data=webm_bytes)
+                mime.addpart("file", content_type="audio/wav",
+                             filename="audio.wav", data=wav_bytes)
                 r = self.session.post(
                     ENDPOINT,
                     headers={
@@ -282,17 +310,15 @@ class Transcriber:
         raise RuntimeError(last_err)
 
 
-def encode_webm(pcm_s16_bytes):
-    p = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-loglevel", "error",
-         "-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", "1", "-i", "pipe:0",
-         "-c:a", "libopus", "-b:a", "32k", "-f", "webm", "pipe:1"],
-        input=pcm_s16_bytes, capture_output=True,
-        creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    if p.returncode != 0 or not p.stdout:
-        raise RuntimeError("ffmpeg failed (is it installed?)")
-    return p.stdout
+def encode_wav(pcm_s16_bytes):
+    """Wrap raw mic PCM in a WAV container — stdlib only, no FFmpeg needed."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SAMPLE_RATE)
+        w.writeframes(pcm_s16_bytes)
+    return buf.getvalue()
 
 
 def paste_text(text):
@@ -341,10 +367,13 @@ class App:
 
         self.root = tk.Tk()
         self.root.title("OmniScribe")
+        self.root.configure(bg="#18181d")  # never flash white behind the pill
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        self.root.geometry("%dx%d+%d+%d" % (W, H, (sw - W) // 2, sh - H - 70))
+        sw = ctypes.windll.user32.GetSystemMetrics(0)
+        sh = ctypes.windll.user32.GetSystemMetrics(1)
+        self._pos = ((sw - W) // 2, sh - H - 70)
+        self.root.geometry("%dx%d" % (W, H))  # size only; position via Win32
         self.root.bind("<Motion>", self._on_motion)
         self.root.bind("<Leave>", lambda e: self._set_hover(None))
         self.root.bind("<Button-1>", self._on_click)
@@ -353,12 +382,9 @@ class App:
 
         # Layered + non-activating + tool window: smooth alpha, no focus steal,
         # no alt-tab entry. Tk is used ONLY for events/settings, never drawing.
-        self.root.update_idletasks()
-        u = ctypes.windll.user32
-        self.hwnd = u.GetParent(self.root.winfo_id())
-        ex = u.GetWindowLongPtrW(self.hwnd, -20)
-        u.SetWindowLongPtrW(self.hwnd, -20,
-                            ex | 0x00080000 | 0x08000000 | 0x00000080)
+        self.hwnd = None
+        self.surface = None
+        self._apply_overlay_styles()
         self.surface = LayeredSurface(self.hwnd, W, H)
         self._build_static_layers()
 
@@ -366,9 +392,22 @@ class App:
         self._start_tray()
         self._start_ipc()
         threading.Thread(target=ensure_startup_background, daemon=True).start()
+        # Windows rejects UpdateLayeredWindow with error 87 FOREVER if the
+        # window was hidden before its first successful frame push (the
+        # white-box bug). So: map off-screen, push one frame, then either
+        # hide (background boot) or move on-screen (manual launch).
+        u = ctypes.windll.user32
+        u.SetWindowPos(self.hwnd, 0, -32000, -32000, W, H, 0x0010 | 0x0004)
+        self.root.update()
+        try:
+            self.render(time.time())
+        except Exception:
+            pass
         if start_hidden:
-            self.root.withdraw()
+            u.ShowWindow(self.hwnd, 0)  # SW_HIDE
             self.visible = False
+        else:
+            u.SetWindowPos(self.hwnd, -1, self._pos[0], self._pos[1], W, H, 0x0010)
         self.root.after(16, self.tick)
 
     # ---------- static pre-rendered layers ----------
@@ -446,16 +485,39 @@ class App:
                 pass
         threading.Thread(target=serve, daemon=True).start()
 
+    def _apply_overlay_styles(self):
+        """Tk recreates the wrapper HWND on withdraw/deiconify, which drops
+        WS_EX_LAYERED and invalidates our handle (white-box bug). Re-resolve
+        the handle and re-apply the overlay styles every time we show."""
+        u = ctypes.windll.user32
+        self.root.update_idletasks()
+        hwnd = u.GetParent(self.root.winfo_id())
+        if hwnd:
+            self.hwnd = hwnd
+            if self.surface is not None:
+                self.surface.hwnd = hwnd
+        if self.hwnd:
+            ex = u.GetWindowLongPtrW(self.hwnd, -20)
+            u.SetWindowLongPtrW(self.hwnd, -20,
+                                ex | 0x00080000 | 0x08000000 | 0x00000080)
+
     def show_pill(self):
-        self.root.deiconify()
-        self.root.attributes("-topmost", True)
-        self.root.lift()
+        u = ctypes.windll.user32
+        # TOPMOST | NOACTIVATE | SHOWWINDOW: appear above everything without
+        # stealing focus from your text box
+        u.SetWindowPos(self.hwnd, -1, self._pos[0], self._pos[1], W, H,
+                       0x0010 | 0x0040)
+        self._apply_overlay_styles()
         self.visible = True
+        try:
+            self.render(time.time())  # first frame immediately, no white flash
+        except Exception:
+            pass  # next tick self-heals and renders
 
     def hide_pill(self):
         if self.state == "listening":
             self.stop_rec(cancel=True)
-        self.root.withdraw()
+        ctypes.windll.user32.ShowWindow(self.hwnd, 0)  # SW_HIDE
         self.visible = False
 
     # ---------- mouse ----------
@@ -485,13 +547,14 @@ class App:
         elif r == "close":
             self.hide_pill()
         else:
-            self._drag = (e.x_root - self.root.winfo_x(),
-                          e.y_root - self.root.winfo_y())
+            self._drag = (e.x_root - self._pos[0], e.y_root - self._pos[1])
 
     def _on_drag(self, e):
         if self._drag:
-            self.root.geometry("+%d+%d" % (e.x_root - self._drag[0],
-                                           e.y_root - self._drag[1]))
+            x, y = e.x_root - self._drag[0], e.y_root - self._drag[1]
+            ctypes.windll.user32.SetWindowPos(self.hwnd, 0, x, y, 0, 0,
+                                              0x0010 | 0x0004 | 0x0001)
+            self._pos = (x, y)
 
     # ---------- drawing helpers ----------
     def _mic_glyph(self, color):
@@ -646,7 +709,7 @@ class App:
 
     def worker(self, pcm):
         try:
-            text = self.transcriber.transcribe(encode_webm(pcm))
+            text = self.transcriber.transcribe(encode_wav(pcm))
             if not text:
                 self.q.put(("done", "No speech detected", None))
                 return
@@ -665,8 +728,8 @@ class App:
         win = tk.Toplevel(self.root)
         win.title("OmniScribe settings")
         win.configure(bg="#1b1b20")
-        win.geometry("340x345+%d+%d" % (max(0, self.root.winfo_x() - 40),
-                                       max(0, self.root.winfo_y() - 355)))
+        win.geometry("340x345+%d+%d" % (max(0, self._pos[0] - 40),
+                                       max(0, self._pos[1] - 355)))
         win.attributes("-topmost", True)
         win.resizable(False, False)
 
@@ -700,24 +763,30 @@ class App:
         def apply():
             new_rec = rec.get().strip().lower()
             new_opn = opn.get().strip().lower()
+            # only re-register hotkeys that actually changed; re-adding and
+            # then removing the same combo would kill the live hotkey
+            added = []
             try:
-                keyboard.add_hotkey(new_rec, lambda: self.q.put("toggle"),
-                                    suppress=True)
+                if new_rec != self.hotkey:
+                    added.append(keyboard.add_hotkey(
+                        new_rec, lambda: self.q.put("toggle"), suppress=True))
+                if new_opn != self.open_hotkey:
+                    added.append(keyboard.add_hotkey(
+                        new_opn, lambda: self.q.put("showhide"), suppress=True))
             except Exception:
-                err.config(text="Invalid record hotkey")
+                for h in added:
+                    try:
+                        keyboard.remove_hotkey(h)
+                    except Exception:
+                        pass
+                err.config(text="Invalid hotkey syntax")
                 return
-            try:
-                keyboard.add_hotkey(new_opn, lambda: self.q.put("showhide"),
-                                    suppress=True)
-            except Exception:
-                keyboard.remove_hotkey(new_rec)
-                err.config(text="Invalid dictate hotkey")
-                return
-            for old in (self.hotkey, self.open_hotkey):
-                try:
-                    keyboard.remove_hotkey(old)
-                except Exception:
-                    pass
+            for old, new in ((self.hotkey, new_rec), (self.open_hotkey, new_opn)):
+                if old != new:
+                    try:
+                        keyboard.remove_hotkey(old)
+                    except Exception:
+                        pass
             self.hotkey, self.open_hotkey = new_rec, new_opn
             self.cfg["hotkey"], self.cfg["open_hotkey"] = new_rec, new_opn
             save_config(self.cfg)
@@ -797,7 +866,13 @@ class App:
                     else:
                         self.bar_levels[i] = lvl + (target - lvl) * 0.14  # smooth decay
             if self.visible:
-                self.render(t)
+                try:
+                    self.render(t)
+                except Exception:
+                    # wrapper HWND/styles can go stale after hide/show or DPI
+                    # changes: re-apply and retry once before giving up
+                    self._apply_overlay_styles()
+                    self.render(t)
         except Exception:
             with open(LOG_PATH, "a", encoding="utf-8") as f:
                 traceback.print_exc(file=f)
