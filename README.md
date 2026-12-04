@@ -9,14 +9,14 @@
 A tiny Win+H-style floating pill that turns your speech into typed text in *any* app:
 Notepad, Word, browser, chat, code editors. No API key. No login. No subscription.
 
-[![Website](https://img.shields.io/badge/website-shishir--ip.github.io-4f8cff?style=flat-square&logo=googlechrome&logoColor=white)](https://shishir-ip.github.io/)
+[![Website](https://img.shields.io/badge/website-OmniScribe-4f8cff?style=flat-square&logo=googlechrome&logoColor=white)](https://shishir-ip.github.io/OmniScribe/)
 [![Release](https://img.shields.io/github/v/release/Shishir-ip/OmniScribe?style=flat-square&color=4f8cff)](https://github.com/Shishir-ip/OmniScribe/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Shishir-ip/OmniScribe/total?style=flat-square&color=30d158)](https://github.com/Shishir-ip/OmniScribe/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078d4?style=flat-square&logo=windows)](https://github.com/Shishir-ip/OmniScribe/releases/latest)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)](OmniScribe.pyw)
 
-[Website](https://shishir-ip.github.io/) · [Download](#-download) · [How to use](#-how-to-use) · [Hotkeys](#-hotkey-setup) · [FAQ](#-faq)
+[Website](https://shishir-ip.github.io/OmniScribe/) · [Download](#-download) · [How to use](#-how-to-use) · [Hotkeys](#-hotkey-setup) · [FAQ](#-faq)
 
 </div>
 
@@ -47,7 +47,7 @@ OmniScribe is a **free, open-source speech-to-text dictation app for Windows**. 
 
 ## Download
 
-🌐 **Official website: [shishir-ip.github.io](https://shishir-ip.github.io/)** — interactive demo, install guide and hotkey setup.
+🌐 **Official website: [shishir-ip.github.io/OmniScribe](https://shishir-ip.github.io/OmniScribe/)** — interactive demo, install guide and hotkey setup.
 
 Get the latest version from the **[Releases page](https://github.com/Shishir-ip/OmniScribe/releases/latest)**:
 

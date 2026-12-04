@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>OmniScribe — Free Voice Typing for Windows in Any Language</title>
+<meta name="description" content="OmniScribe is a free, open-source voice typing app for Windows. Speak in Bangla, English, Hindi, Arabic or 90+ languages — text types itself at your cursor in any app. No API key, no login, no FFmpeg. Win+H-style floating pill with remappable hotkeys.">
+<meta name="keywords" content="voice typing, speech to text, dictation, free voice typing Windows, Bangla voice typing, multilingual speech to text, Win+H alternative, speech recognition, voice to text, OmniScribe">
+<meta name="author" content="Shishir-ip">
+<link rel="canonical" href="https://shishir-ip.github.io/OmniScribe/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="OmniScribe">
+<meta property="og:title" content="OmniScribe — Speak any language. Type everywhere.">
+<meta property="og:description" content="Free voice typing for Windows. Press a hotkey, speak in any of 90+ languages, and your words type themselves at the cursor. No API key. No login. Zero setup.">
+<meta property="og:url" content="https://shishir-ip.github.io/OmniScribe/">
+<meta property="og:image" content="https://shishir-ip.github.io/OmniScribe/assets/banner.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="OmniScribe — Free Voice Typing for Windows">
+<meta name="twitter:description" content="Speak any language, type everywhere. Free, open-source, zero setup.">
+<meta name="twitter:image" content="https://shishir-ip.github.io/OmniScribe/assets/banner.png">
+<meta name="theme-color" content="#0a0c12">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "OmniScribe",
+  "operatingSystem": "Windows 10, Windows 11",
+  "applicationCategory": "UtilitiesApplication",
+  "description": "Free, open-source voice typing for Windows. Speak in any of 90+ languages and text types itself at your cursor in any app.",
+  "url": "https://shishir-ip.github.io/OmniScribe/",
+  "downloadUrl": "https://github.com/Shishir-ip/OmniScribe/releases/latest",
+  "softwareVersion": "1.3.0",
+  "license": "https://opensource.org/licenses/MIT",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "author": { "@type": "Person", "name": "Shishir-ip", "url": "https://github.com/Shishir-ip" }
+}
+</script>
+</head>
+<body>
+<div class="progress" id="progress"></div>
+<div class="cursor-glow" id="cursorGlow"></div>
+<div class="bg-grid" aria-hidden="true"></div>
+<div class="orb orb-1" aria-hidden="true"></div>
+<div class="orb orb-2" aria-hidden="true"></div>
+<div class="orb orb-3" aria-hidden="true"></div>
+
+<header class="nav" id="nav">
+  <a class="brand" href="#top" aria-label="OmniScribe home">
+    <span class="brand-pill"><span class="brand-dot"></span></span>
+    <span>OmniScribe</span>
+  </a>
+  <nav class="nav-links" aria-label="Sections">
+    <a href="#features">Features</a>
+    <a href="#how">How it works</a>
+    <a href="#install">Install</a>
+    <a href="#hotkeys">Hotkeys</a>
+    <a href="#faq">FAQ</a>
+  </nav>
+  <a class="btn btn-ghost btn-sm" href="https://github.com/Shishir-ip/OmniScribe" target="_blank" rel="noopener">
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+    GitHub
+  </a>
+  <button class="nav-burger" id="navBurger" aria-label="Open menu" aria-expanded="false" aria-controls="mobileMenu">
+    <span></span><span></span><span></span>
+  </button>
+</header>
+
+<div class="mobile-menu" id="mobileMenu" aria-label="Mobile navigation">
+  <a href="#features">Features</a>
+  <a href="#how">How it works</a>
+  <a href="#install">Install</a>
+  <a href="#hotkeys">Hotkeys</a>
+  <a href="#faq">FAQ</a>
+  <a href="https://github.com/Shishir-ip/OmniScribe" target="_blank" rel="noopener">GitHub repository ↗</a>
+</div>
+
+<main id="top">
+<!-- ============ HERO ============ -->
+<section class="hero">
+  <div class="hero-copy reveal">
+    <span class="eyebrow"><span class="pulse-dot"></span> Free &amp; open source · v1.3.0</span>
+    <h1>Speak <span class="grad">any language</span>.<br>Type everywhere.</h1>
+    <p class="lede">OmniScribe turns your voice into typed text in <strong>any app</strong> — Notepad, Word, browser, chat, code editors. Bangla, English, Hindi, Arabic… 90+ languages, detected automatically. No API key. No login. <strong>Zero setup.</strong></p>
+    <div class="cta-row">
+      <a class="btn btn-primary" href="https://github.com/Shishir-ip/OmniScribe/releases/latest/download/OmniScribeSetup-1.3.0.exe">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        Download for Windows
+      </a>
+      <a class="btn btn-ghost" href="https://github.com/Shishir-ip/OmniScribe" target="_blank" rel="noopener">View source</a>
+    </div>
+    <div class="hero-meta">
+      <span>Windows 10 / 11</span><i></i><span>No FFmpeg needed</span><i></i><span>MIT license</span>
+    </div>
+  </div>
+
+  <div class="hero-stage reveal" id="heroStage">
+    <div class="ring ring-a" aria-hidden="true"></div>
+    <div class="ring ring-b" aria-hidden="true"></div>
+    <div class="pill3d" id="pill3d">
+      <div class="app-pill" id="appPill" role="button" tabindex="0" aria-label="Toggle demo listening state">
+        <button class="mic-btn" id="micBtn" aria-label="Start or stop demo">
+          <svg class="ic-mic" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/></svg>
+          <svg class="ic-stop" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+        </button>
+        <div class="viz" id="viz" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <div class="pill-status" id="pillStatus">Tap the mic to try it</div>
+        <div class="pill-icons" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </div>
+      </div>
+      <div class="pill-shadow" aria-hidden="true"></div>
+    </div>
+    <p class="stage-hint">This is the real pill — move your mouse, click the mic</p>
+  </div>
+
+  <canvas class="hero-wave" id="heroWave" aria-hidden="true"></canvas>
+</section>
+
+<!-- ============ LANGUAGES ============ -->
+<div class="marquee" aria-label="Supported languages">
+  <div class="marquee-track" id="marqueeTrack">
+    <span>English</span><span>বাংলা</span><span>हिन्दी</span><span>العربية</span><span>Español</span><span>中文</span><span>日本語</span><span>Français</span><span>Deutsch</span><span>اردو</span><span>Português</span><span>한국어</span><span>Русский</span><span>Türkçe</span><span>Italiano</span><span>தமிழ்</span>
+  </div>
+</div>
+
+<!-- ============ FEATURES ============ -->
+<section class="section" id="features">
+  <div class="section-head reveal">
+    <span class="kicker">Why OmniScribe</span>
+    <h2>Everything Windows voice typing should have been</h2>
+    <p>One tiny pill. One hotkey. Your words, in any app, in any language.</p>
+  </div>
+  <div class="grid">
+    <article class="card reveal"><div class="card-ic">🌍</div><h3>Any language, auto-detected</h3><p>Speak Bangla, English, Hindi, Arabic, Spanish — no settings, no language picker. It just understands.</p></article>
+    <article class="card reveal"><div class="card-ic">⌨️</div><h3>Types at your cursor</h3><p>Notepad, Word, Google Docs, WhatsApp, VS Code — anywhere you can type, your speech lands as text.</p></article>
+    <article class="card reveal"><div class="card-ic">⚡</div><h3>One-key flow</h3><p>Press your hotkey once: the pill opens <em>and</em> starts listening. Press again — your words are typed. Zero clicks.</p></article>
+    <article class="card reveal"><div class="card-ic">🎯</div><h3>Never steals focus</h3><p>The pill is a non-activating overlay. Click it all you want — your text box stays selected.</p></article>
+    <article class="card reveal"><div class="card-ic">📦</div><h3>Zero setup</h3><p>No FFmpeg, no PATH editing, no dependencies, no API key. Install and start speaking.</p></article>
+    <article class="card reveal"><div class="card-ic">🪶</div><h3>Light &amp; private-ish</h3><p>Starts silently in the tray at boot. The pill only appears when you call it. Your clipboard is restored after every dictation.</p></article>
+  </div>
+</section>
+
+<!-- ============ SHOWCASE ============ -->
+<section class="section showcase">
+  <div class="section-head reveal">
+    <span class="kicker">See it in action</span>
+    <h2>Four languages, one Notepad, zero typing</h2>
+  </div>
+  <div class="shot-frame reveal" id="shotFrame">
+    <div class="shot-bar"><i></i><i></i><i></i><span>Notepad — dictated with OmniScribe</span></div>
+    <img src="assets/demo-notepad.png" alt="OmniScribe dictating English, Bangla, Hindi and Arabic speech into Notepad automatically" loading="lazy">
+  </div>
+</section>
+
+<!-- ============ HOW IT WORKS ============ -->
+<section class="section" id="how">
+  <div class="section-head reveal">
+    <span class="kicker">How it works</span>
+    <h2>Three seconds from thought to text</h2>
+  </div>
+  <div class="steps">
+    <div class="step reveal"><div class="step-num">1</div><h3>Press your hotkey</h3><p><kbd>Shift</kbd>+<kbd>Win</kbd>+<kbd>H</kbd> by default — the pill appears and starts listening instantly. <kbd>F8</kbd> works too.</p></div>
+    <div class="step reveal"><div class="step-num">2</div><h3>Speak naturally</h3><p>In any language. The blue bars dance with your voice in real time.</p></div>
+    <div class="step reveal"><div class="step-num">3</div><h3>Press again — done</h3><p>Your words type themselves at the cursor. The pill flashes <strong>Voice Transcribed</strong> and gets out of your way.</p></div>
+  </div>
+  <div class="tech-note reveal">
+    <h3>Under the hood</h3>
+    <p>Microphone → WAV (built-in encoder) → ChatGPT's public transcribe endpoint with anonymous cookies → text → clipboard + <kbd>Ctrl</kbd>+<kbd>V</kbd> at your cursor → clipboard restored. The pill is a Win32 layered window with true per-pixel alpha, so it renders perfectly smooth and never activates.</p>
+    <p class="muted">Unofficial endpoint — free today, may change or rate-limit anytime. Don't dictate sensitive content.</p>
+  </div>
+</section>
+
+<!-- ============ INSTALL ============ -->
+<section class="section" id="install">
+  <div class="section-head reveal">
+    <span class="kicker">Get started</span>
+    <h2>Install in under a minute</h2>
+    <p>No admin rights. No extra downloads. Everything is bundled.</p>
+  </div>
+  <div class="tabs reveal" role="tablist" aria-label="Installation options">
+    <button class="tab active" role="tab" aria-selected="true" data-tab="installer">Installer</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="portable">Portable</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="source">From source</button>
+  </div>
+  <div class="tab-panels reveal">
+    <div class="tab-panel active" id="panel-installer" role="tabpanel">
+      <ol class="install-steps">
+        <li>Download <code>OmniScribeSetup-1.3.0.exe</code> from <a href="https://github.com/Shishir-ip/OmniScribe/releases/latest" target="_blank" rel="noopener">Releases</a>.</li>
+        <li>Double-click → Next → Install. Per-user, no admin rights needed.</li>
+        <li>Launch <strong>OmniScribe</strong> from the Start Menu — it sits in your tray.</li>
+        <li>Click into any text box, press your hotkey, speak.</li>
+      </ol>
+      <p class="muted">Shows in Settings → Apps with a proper uninstaller. Optional “Start with Windows” boots it silently — no pop-up.</p>
+      <a class="btn btn-primary" href="https://github.com/Shishir-ip/OmniScribe/releases/latest/download/OmniScribeSetup-1.3.0.exe">Download installer</a>
+    </div>
+    <div class="tab-panel" id="panel-portable" role="tabpanel">
+      <ol class="install-steps">
+        <li>Download <code>OmniScribe-Portable-1.3.0.exe</code>.</li>
+        <li>Put it in any folder — Downloads, a USB stick, anywhere — and double-click it.</li>
+        <li>That's it. The app runs from the tray; launching it again shows the pill.</li>
+        <li>To remove: exit from the tray icon and delete the file.</li>
+      </ol>
+      <p class="muted">Hotkeys are configured the same way as the installer version — gear icon on the pill.</p>
+      <a class="btn btn-primary" href="https://github.com/Shishir-ip/OmniScribe/releases/latest/download/OmniScribe-Portable-1.3.0.exe">Download portable</a>
+    </div>
+    <div class="tab-panel" id="panel-source" role="tabpanel">
+      <pre class="code"><code>git clone https://github.com/Shishir-ip/OmniScribe.git
+cd OmniScribe
+pip install -r requirements.txt
+python OmniScribe.pyw</code></pre>
+      <p class="muted">Python 3.10+. Build your own EXE with PyInstaller — the Inno Setup script is in <code>build/</code>.</p>
+      <a class="btn btn-ghost" href="https://github.com/Shishir-ip/OmniScribe" target="_blank" rel="noopener">Browse the code</a>
+    </div>
+  </div>
+</section>
+
+<!-- ============ HOTKEYS ============ -->
+<section class="section" id="hotkeys">
+  <div class="section-head reveal">
+    <span class="kicker">Make it yours</span>
+    <h2>Hotkeys, exactly how you like them</h2>
+    <p>Both shortcuts are fully remappable in the gear settings — installer and portable alike.</p>
+  </div>
+  <div class="key-demo reveal">
+    <div class="key-combo" id="keyCombo">
+      <kbd class="big">Shift</kbd><span>+</span><kbd class="big">Win</kbd><span>+</span><kbd class="big">H</kbd>
+    </div>
+    <p class="muted">Click the keys — go on, press them.</p>
+  </div>
+  <div class="key-table reveal">
+    <div class="key-row"><div><kbd>F8</kbd></div><p>Start / stop recording</p></div>
+    <div class="key-row"><div><kbd>Shift</kbd>+<kbd>Win</kbd>+<kbd>H</kbd></div><p>Open the pill <strong>and</strong> start dictating; press again to stop &amp; type</p></div>
+    <div class="key-row"><div><kbd>Esc</kbd></div><p>Cancel a recording without typing anything</p></div>
+    <div class="key-row"><div><kbd>shift+h</kbd> <kbd>ctrl+alt+space</kbd> <kbd>f9</kbd></div><p>Examples of custom combos you can set</p></div>
+  </div>
+</section>
+
+<!-- ============ FAQ ============ -->
+<section class="section" id="faq">
+  <div class="section-head reveal">
+    <span class="kicker">Questions</span>
+    <h2>FAQ</h2>
+  </div>
+  <div class="faq reveal">
+    <details><summary>Is OmniScribe really free?<span class="chev"></span></summary><p>Yes — MIT-licensed, no account, no API key, no payment, no usage limits of its own.</p></details>
+    <details><summary>Which languages are supported?<span class="chev"></span></summary><p>90+ with automatic detection: English, Bangla (বাংলা), Hindi, Urdu, Arabic, Spanish, French, German, Chinese, Japanese and more. Just speak.</p></details>
+    <details><summary>Do I need FFmpeg or any other tool?<span class="chev"></span></summary><p>No. Since v1.3.0 everything is bundled — audio is encoded internally. Install and speak.</p></details>
+    <details><summary>Does it work offline?<span class="chev"></span></summary><p>No — audio is sent to the transcription service, so internet is required.</p></details>
+    <details><summary>Is my audio private?<span class="chev"></span></summary><p>Audio goes to OpenAI's servers for transcription. Don't dictate passwords or sensitive data.</p></details>
+    <details><summary>Why does SmartScreen warn me?<span class="chev"></span></summary><p>The EXE is unsigned (open-source hobby project). Click “More info → Run anyway”, or run from source with Python.</p></details>
+    <details><summary>Windows 10?<span class="chev"></span></summary><p>Yes — Windows 10 and 11 are both supported.</p></details>
+  </div>
+</section>
+
+<!-- ============ CTA ============ -->
+<section class="final-cta reveal">
+  <h2>Your voice is the fastest keyboard you own.</h2>
+  <p>Free, open source, and ready in under a minute.</p>
+  <div class="cta-row center">
+    <a class="btn btn-primary" href="https://github.com/Shishir-ip/OmniScribe/releases/latest/download/OmniScribeSetup-1.3.0.exe">Download OmniScribe</a>
+    <a class="btn btn-ghost" href="https://github.com/Shishir-ip/OmniScribe/releases" target="_blank" rel="noopener">All releases</a>
+  </div>
+</section>
+</main>
+
+<footer class="footer">
+  <div class="footer-inner">
+    <div class="footer-brand">
+      <span class="brand-pill"><span class="brand-dot"></span></span>
+      <div><strong>OmniScribe</strong><p class="muted">Speak any language. Type everywhere.</p></div>
+    </div>
+    <div class="footer-links">
+      <a href="https://github.com/Shishir-ip/OmniScribe" target="_blank" rel="noopener">Repository</a>
+      <a href="https://github.com/Shishir-ip/OmniScribe/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/Shishir-ip/OmniScribe/issues" target="_blank" rel="noopener">Issues</a>
+      <a href="https://github.com/Shishir-ip" target="_blank" rel="noopener">Developer — Shishir-ip</a>
+    </div>
+  </div>
+  <p class="footer-note">MIT © <a href="https://github.com/Shishir-ip" target="_blank" rel="noopener">Shishir-ip</a> · Uses an unofficial ChatGPT endpoint — not an official OpenAI product.</p>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
