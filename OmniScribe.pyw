@@ -35,6 +35,7 @@ import threading
 import time
 import traceback
 import uuid
+import webbrowser
 
 import keyboard
 import numpy as np
@@ -51,6 +52,10 @@ DEFAULT_HOTKEY = "f8"
 DEFAULT_OPEN_HOTKEY = "shift+windows+h"
 CANCEL_KEY = "esc"
 IPC_PORT = 47613
+APP_VERSION = "1.3.0"
+REPO_URL = "https://github.com/Shishir-ip/OmniScribe"
+SITE_URL = "https://shishir-ip.github.io/OmniScribe/"
+DEV_URL = "https://github.com/Shishir-ip"
 
 CONFIG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "OmniScribe")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
@@ -728,8 +733,8 @@ class App:
         win = tk.Toplevel(self.root)
         win.title("OmniScribe settings")
         win.configure(bg="#1b1b20")
-        win.geometry("340x345+%d+%d" % (max(0, self._pos[0] - 40),
-                                       max(0, self._pos[1] - 355)))
+        win.geometry("340x462+%d+%d" % (max(0, self._pos[0] - 40),
+                                       max(0, self._pos[1] - 472)))
         win.attributes("-topmost", True)
         win.resizable(False, False)
 
@@ -799,7 +804,37 @@ class App:
         tk.Button(win, text="Save", command=apply, bg="#4f8cff", fg="#ffffff",
                   relief="flat", font=("Segoe UI", 10, "bold"),
                   activebackground="#4f8cff", activeforeground="#ffffff",
-                  cursor="hand2").pack(fill="x", padx=16, pady=(6, 12), ipady=3)
+                  cursor="hand2").pack(fill="x", padx=16, pady=(6, 10), ipady=3)
+
+        # ---------- about / credits ----------
+        tk.Frame(win, bg="#2c2c33", height=1).pack(fill="x", padx=16)
+        tk.Label(win, text="OmniScribe v%s" % APP_VERSION, fg="#f2f2f6",
+                 bg="#1b1b20", font=("Segoe UI", 9, "bold")).pack(
+                     anchor="w", padx=16, pady=(8, 0))
+        tk.Label(win, text="Free voice typing for Windows · any language",
+                 fg="#9a9aa4", bg="#1b1b20", font=("Segoe UI", 8)).pack(
+                     anchor="w", padx=16)
+        tk.Label(win, text="Developed by Shishir", fg="#c9c9d2", bg="#1b1b20",
+                 font=("Segoe UI", 8)).pack(anchor="w", padx=16, pady=(2, 2))
+
+        links = tk.Frame(win, bg="#1b1b20")
+        links.pack(anchor="w", padx=16, pady=(0, 12))
+
+        def link(parent, text, url):
+            lb = tk.Label(parent, text=text, fg="#4f8cff", bg="#1b1b20",
+                          font=("Segoe UI", 8, "underline"), cursor="hand2")
+            lb.pack(side="left")
+            lb.bind("<Button-1>", lambda e: webbrowser.open(url))
+            return lb
+
+        link(links, "GitHub project", REPO_URL)
+        tk.Label(links, text="  ·  ", fg="#5a5a64", bg="#1b1b20",
+                 font=("Segoe UI", 8)).pack(side="left")
+        link(links, "Website", SITE_URL)
+        tk.Label(links, text="  ·  ", fg="#5a5a64", bg="#1b1b20",
+                 font=("Segoe UI", 8)).pack(side="left")
+        link(links, "Developer", DEV_URL)
+
         win.grab_set()
         rec.focus_set()
         win.update_idletasks()
