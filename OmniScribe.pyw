@@ -1,4 +1,4 @@
-"""OmniScribe 1.3.0 — free voice typing for Windows, any language, Win+H-style pill.
+"""OmniScribe 1.4.0 — free voice typing for Windows, any language, Win+H-style pill.
 
 - Record hotkey (default F8) or tap the mic: speak, tap again -> types at cursor.
 - Dictate hotkey (default Shift+Win+H): shows the pill AND starts listening
@@ -15,6 +15,14 @@
 - Double-clicking the app again while it runs shows the pill (no silent exit).
 - Zero external dependencies: audio is wrapped as WAV with the stdlib `wave`
   module (no FFmpeg install required).
+- AI Refine (optional): cleans grammar/repetitions and restores words the
+  transcriber wrote in the wrong language/script — without changing meaning.
+  Providers: Gemini (gemini-3.5-flash-lite), Groq (openai/gpt-oss-120b),
+  OpenRouter (openrouter/free), or any OpenAI-compatible endpoint
+  (Ollama / LM Studio / vLLM / custom).
+- Pause-split dictation: long speeches are transcribed chunk-by-chunk at
+  natural pauses (keeps the API happy); chunks type live into a focused
+  text box, or accumulate and land on the clipboard when none is focused.
 Uses ChatGPT's public transcribe endpoint with anonymous cookies (no login).
 Note: unofficial endpoint, may change or rate-limit at any time.
 """
@@ -52,10 +60,216 @@ DEFAULT_HOTKEY = "f8"
 DEFAULT_OPEN_HOTKEY = "shift+windows+h"
 CANCEL_KEY = "esc"
 IPC_PORT = 47613
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 REPO_URL = "https://github.com/Shishir-ip/OmniScribe"
 SITE_URL = "https://shishir-ip.github.io/OmniScribe/"
 DEV_URL = "https://github.com/Shishir-ip"
+
+# ---------------- AI Refine ----------------
+DEFAULT_PAUSE_SECS = 2.5      # silence gap that splits a long dictation
+VOICE_THRESH = 0.015          # RMS level considered "speech"
+MIN_CHUNK_SECS = 0.5          # ignore buffers shorter than this
+
+PROVIDERS = {
+    "gemini": {
+        "label": "Gemini",
+        "model": "gemini-3.5-flash-lite",
+        "key_url": "https://aistudio.google.com/apikey",
+        "key_hint": "Google AI Studio → Get API key (free tier available)",
+    },
+    "groq": {
+        "label": "Groq",
+        "model": "openai/gpt-oss-120b",
+        "key_url": "https://console.groq.com/keys",
+        "key_hint": "console.groq.com → API Keys (free tier available)",
+    },
+    "openrouter": {
+        "label": "OpenRouter",
+        "model": "openrouter/free",
+        "key_url": "https://openrouter.ai/settings/keys",
+        "key_hint": "openrouter.ai → Keys · openrouter/free routes to free models",
+    },
+    "custom": {
+        "label": "Custom (OpenAI-compatible)",
+        "model": "",
+        "key_url": None,
+        "key_hint": "Ollama: localhost:11434/v1 · LM Studio: localhost:1234/v1",
+    },
+}
+
+REFINE_SYSTEM = (
+    "You are a silent dictation post-editor. You receive raw speech-to-text "
+    "output and return ONLY the cleaned text. Rules:\n"
+    "1. Preserve the speaker's exact meaning, wording, tone and language. "
+    "Never translate, summarize, answer, or add content.\n"
+    "2. Remove stutters, filler repetitions and duplicated words "
+    "(e.g. 'I I want to to go' -> 'I want to go').\n"
+    "3. Fix grammar, spelling and punctuation lightly.\n"
+    "4. The transcriber sometimes writes a word in the wrong language or "
+    "script (e.g. a Bangla word written in Devanagari or Latin letters). "
+    "Detect such words from context and rewrite them in the correct "
+    "language/script the speaker intended. Keep genuinely mixed-language "
+    "speech mixed.\n"
+    "5. Output only the corrected text — no quotes, no explanations."
+)
+
+
+class Refiner:
+    """Optional AI cleanup of raw transcripts. Fast, low-thinking requests.
+    Returns None on any failure so the caller can fall back to raw text."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+
+    def enabled(self):
+        if not self.cfg.get("refine"):
+            return False
+        p = self.cfg.get("provider", "gemini")
+        if p == "custom":
+            return bool(self.cfg.get("custom_url", "").strip())
+        return bool((self.cfg.get("keys") or {}).get(p, "").strip())
+
+    def refine(self, text):
+        if not text or len(text.strip()) < 3:
+            return text
+        p = self.cfg.get("provider", "gemini")
+        keys = self.cfg.get("keys") or {}
+        models = self.cfg.get("models") or {}
+        model = models.get(p) or PROVIDERS[p]["model"]
+        key = keys.get(p, "").strip()
+        try:
+            if p == "gemini":
+                out = self._gemini(text, model, key)
+            else:
+                if p == "groq":
+                    url, headers = "https://api.groq.com/openai/v1/chat/completions", {}
+                elif p == "openrouter":
+                    url = "https://openrouter.ai/api/v1/chat/completions"
+                    headers = {"HTTP-Referer": SITE_URL, "X-Title": "OmniScribe"}
+                else:
+                    base = self.cfg.get("custom_url", "").strip().rstrip("/")
+                    if not base:
+                        return None
+                    url, headers = base + "/chat/completions", {}
+                out = self._openai_compat(text, model, key, url, headers, p)
+            out = (out or "").strip()
+            if out.startswith('"') and out.endswith('"') and len(out) > 2:
+                out = out[1:-1].strip()
+            return out or None
+        except Exception:
+            return None
+
+    def _gemini(self, text, model, key):
+        # gemini-3.5-flash-lite: MINIMAL thinking = fastest; temperature is
+        # not supported on this model family, so it is deliberately omitted.
+        url = ("https://generativelanguage.googleapis.com/v1beta/models/%s"
+               ":generateContent" % model)
+        body = {
+            "systemInstruction": {"parts": [{"text": REFINE_SYSTEM}]},
+            "contents": [{"role": "user", "parts": [{"text": text}]}],
+            "generationConfig": {
+                "thinkingConfig": {"thinkingLevel": "MINIMAL"},
+                "maxOutputTokens": 2048,
+            },
+        }
+        r = requests.post(url, json=body, impersonate="chrome", timeout=25,
+                          headers={"x-goog-api-key": key})
+        if r.status_code != 200:
+            return None
+        parts = r.json()["candidates"][0]["content"]["parts"]
+        return "".join(pt.get("text", "") for pt in parts)
+
+    def _openai_compat(self, text, model, key, url, headers, provider):
+        body = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": REFINE_SYSTEM},
+                {"role": "user", "content": text},
+            ],
+            "stream": False,
+            "temperature": 0.2,
+        }
+        if provider == "groq":
+            body["max_completion_tokens"] = 2048
+            body["reasoning_effort"] = "low"   # gpt-oss: think less, answer fast
+        else:
+            body["max_tokens"] = 2048
+        headers = dict(headers)
+        headers["Content-Type"] = "application/json"
+        if key:
+            headers["Authorization"] = "Bearer " + key
+        r = requests.post(url, json=body, impersonate="chrome", timeout=25,
+                          headers=headers)
+        if r.status_code != 200:
+            return None
+        return r.json()["choices"][0]["message"]["content"]
+
+
+# ---------------- text-box focus detection (UI Automation) ----------------
+_UIA = None
+_UIA_TRIED = False
+
+
+def has_text_focus():
+    """True when the focused element is an editable text field.
+    Uses Windows UI Automation (works in browsers, Notepad, editors);
+    falls back to a caret/class heuristic if UIA is unavailable."""
+    global _UIA, _UIA_TRIED
+    try:
+        if not _UIA_TRIED:
+            _UIA_TRIED = True
+            import comtypes
+            import comtypes.client
+            try:
+                comtypes.CoInitialize()
+            except Exception:
+                pass
+            comtypes.client.GetModule("UIAutomationCore.dll")
+            from comtypes.gen import UIAutomationClient as U
+            _UIA = comtypes.client.CreateObject(U.CUIAutomation,
+                                                interface=U.IUIAutomation)
+        if _UIA is not None:
+            el = _UIA.GetFocusedElement()
+            if el is None:
+                return False
+            ct = el.CurrentControlType
+            if ct == 50004:                      # Edit
+                return True
+            # Document (rich editors) / ComboBox: editable only if a text
+            # pattern is exposed. Other types (e.g. desktop icons, which are
+            # renameable ListItems with ValuePattern) are NOT text boxes.
+            if ct in (50030, 50003):
+                for pid in (10002, 10014):       # ValuePattern / TextPattern
+                    try:
+                        if el.GetCurrentPattern(pid) is not None:
+                            return True
+                    except Exception:
+                        pass
+            return False
+    except Exception:
+        pass
+    # heuristic fallback: visible caret or known edit-class focus window
+    try:
+        class _GUI(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint), ("flags", ctypes.c_uint),
+                        ("hwndActive", ctypes.c_void_p), ("hwndFocus", ctypes.c_void_p),
+                        ("hwndCapture", ctypes.c_void_p), ("hwndMenuOwner", ctypes.c_void_p),
+                        ("hwndMoveSize", ctypes.c_void_p), ("hwndCaret", ctypes.c_void_p),
+                        ("rcCaret", ctypes.c_long * 4)]
+        g = _GUI()
+        g.cbSize = ctypes.sizeof(_GUI)
+        if ctypes.windll.user32.GetGUIThreadInfo(0, ctypes.byref(g)):
+            if g.hwndCaret:
+                return True
+            if g.hwndFocus:
+                buf = ctypes.create_unicode_buffer(64)
+                ctypes.windll.user32.GetClassNameW(g.hwndFocus, buf, 64)
+                cls = buf.value.lower()
+                if "edit" in cls or "richedit" in cls:
+                    return True
+    except Exception:
+        pass
+    return False
 
 CONFIG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "OmniScribe")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
@@ -363,7 +577,17 @@ class App:
         self.raw_level = 0.0
         self.bar_levels = [0.0] * NBARS
         self.transcriber = Transcriber()
-        self.target_hwnd = None
+        self.refiner = Refiner(self.cfg)
+        # pause-split dictation state
+        self._audio_lock = threading.Lock()
+        self._voice_seen = False
+        self._last_voice = 0.0
+        self._session = 0          # invalidates in-flight chunks on cancel
+        self._chunk_q = queue.Queue()
+        self._pending = 0          # chunks queued / being processed
+        self._cache = []           # finished text with no text box to go to
+        self._delivered = False
+        threading.Thread(target=self._chunk_worker, daemon=True).start()
         self.hover = None
         self._drag = None
         self._status_until = 0
@@ -634,7 +858,8 @@ class App:
                                  3, (147, 197, 253), (59, 130, 246))
         elif busy:
             dots = "." * (1 + int(t * 2) % 3)
-            self._text("Transcribing" + dots, 146, CY, BUSY, 10, True)
+            label = "Refining" if self.refiner.enabled() else "Transcribing"
+            self._text(label + dots, 146, CY, BUSY, 10, True)
         elif self._status and t < self._status_until:
             txt, col = self._status
             self._text(txt, 146, CY, col, 10, True)
@@ -659,16 +884,31 @@ class App:
     def start_rec(self):
         if not self.visible:
             self.show_pill()
-        self.target_hwnd = ctypes.windll.user32.GetForegroundWindow()
-        self.frames = []
+        # AI Refine mode: only record when a text box is actually selected
+        if self.refiner.enabled() and not has_text_focus():
+            self._flash("Select a text box first", BUSY, 3)
+            return
+        self._session += 1
+        with self._audio_lock:
+            self.frames = []
+        self._voice_seen = False
+        self._last_voice = 0.0
+        self._cache = []
+        self._delivered = False
+        self._pending = 0
         self.raw_level = 0.0
         self.bar_levels = [0.0] * NBARS
 
         def cb(indata, frames, t, status):
             data = bytes(indata)
-            self.frames.append(data)
+            with self._audio_lock:
+                self.frames.append(data)
             try:
-                self.raw_level = audioop.rms(data, 2) / 32768.0
+                lvl = audioop.rms(data, 2) / 32768.0
+                self.raw_level = lvl
+                if lvl > VOICE_THRESH:
+                    self._last_voice = time.time()
+                    self._voice_seen = True
             except Exception:
                 pass
 
@@ -681,16 +921,56 @@ class App:
             return
         self.state = "listening"
 
-    def _restore_target(self):
-        u = ctypes.windll.user32
-        if self.target_hwnd and u.IsWindow(self.target_hwnd):
-            if u.GetForegroundWindow() != self.target_hwnd:
-                fg = u.GetForegroundWindow()
-                tid = u.GetWindowThreadProcessId(fg, None)
-                our = ctypes.windll.kernel32.GetCurrentThreadId()
-                u.AttachThreadInput(our, tid, True)
-                u.SetForegroundWindow(self.target_hwnd)
-                u.AttachThreadInput(our, tid, False)
+    def _flush_chunk(self, final=False):
+        """Move the current audio buffer into the processing queue."""
+        with self._audio_lock:
+            pcm = b"".join(self.frames)
+            self.frames = []
+        self._voice_seen = False
+        if len(pcm) < SAMPLE_RATE * 2 * MIN_CHUNK_SECS:
+            pcm = b""
+        if not pcm and not final:
+            return
+        if not pcm and final and self._pending == 0 and not self._cache:
+            self.state = "idle"
+            self._flash("Too short — try again", DIM)
+            return
+        self._pending += 1
+        self._chunk_q.put((self._session, pcm, final))
+
+    def _chunk_worker(self):
+        """Serial background pipeline: transcribe -> optional AI refine.
+        One chunk at a time keeps pressure off both APIs and preserves order."""
+        while True:
+            sess, pcm, final = self._chunk_q.get()
+            if sess != self._session:
+                continue
+            text, err = None, None
+            if pcm:
+                try:
+                    text = self.transcriber.transcribe(encode_wav(pcm))
+                    if text and self.refiner.enabled():
+                        refined = self.refiner.refine(text)
+                        if refined:
+                            text = refined
+                except Exception as e:
+                    err = "Error: %s" % str(e)[:34]
+            if final:
+                self.q.put(("finalize", sess, text, err))
+            elif err:
+                self.q.put(("chunk_err", sess, err))
+            else:
+                self.q.put(("chunk", sess, text))
+
+    def _deliver(self, text):
+        """Type into the currently focused text box, or cache for clipboard."""
+        if not text:
+            return
+        if has_text_focus():
+            paste_text(text + " ")
+            self._delivered = True
+        else:
+            self._cache.append(text)
 
     def stop_rec(self, cancel=False):
         try:
@@ -700,29 +980,41 @@ class App:
             pass
         self.stream = None
         if cancel:
-            self.frames = []
+            self._session += 1      # discard anything still in flight
+            with self._audio_lock:
+                self.frames = []
+            self._cache = []
+            self._pending = 0
             self.state = "idle"
-            return
-        pcm = b"".join(self.frames)
-        self.frames = []
-        if len(pcm) < SAMPLE_RATE * 2 * 0.4:
-            self.state = "idle"
-            self._flash("Too short — try again", DIM)
             return
         self.state = "busy"
-        threading.Thread(target=self.worker, args=(pcm,), daemon=True).start()
+        self._flush_chunk(final=True)
 
-    def worker(self, pcm):
-        try:
-            text = self.transcriber.transcribe(encode_wav(pcm))
-            if not text:
-                self.q.put(("done", "No speech detected", None))
-                return
-            self._restore_target()
-            paste_text(text)
-            self.q.put(("done", None, text))
-        except Exception as e:
-            self.q.put(("done", "Error: %s" % str(e)[:34], None))
+    def _finalize(self, text, err):
+        """Last chunk is done: deliver it, then flush any cached text."""
+        if err:
+            self._flash(err, ERR, 4)
+        self._deliver(text)
+        if self._cache:
+            full = " ".join(self._cache).strip()
+            self._cache = []
+            try:
+                pyperclip.copy(full)
+                self._flash("Copied — press Ctrl+V to paste", OK, 5)
+                try:
+                    self.tray.notify(
+                        "No text box was selected, so your full dictation "
+                        "is on the clipboard. Press Ctrl+V anywhere to paste.",
+                        "OmniScribe")
+                except Exception:
+                    pass
+            except Exception:
+                self._flash("Clipboard error", ERR, 4)
+        elif self._delivered:
+            self._flash("Voice Transcribed", OK)
+        elif not err:
+            self._flash("No speech detected", DIM)
+        self.state = "idle"
 
     def _flash(self, text, color, secs=2.5):
         self._status = (text, color)
@@ -733,36 +1025,141 @@ class App:
         win = tk.Toplevel(self.root)
         win.title("OmniScribe settings")
         win.configure(bg="#1b1b20")
-        win.geometry("340x462+%d+%d" % (max(0, self._pos[0] - 40),
-                                       max(0, self._pos[1] - 472)))
         win.attributes("-topmost", True)
         win.resizable(False, False)
 
-        def entry(label, hint, value):
-            tk.Label(win, text=label, fg="#f2f2f6", bg="#1b1b20",
-                     font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=16,
-                                                         pady=(12, 2))
-            e = tk.Entry(win, bg="#2c2c33", fg="#f2f2f6", insertbackground="#f2f2f6",
-                         relief="flat", font=("Segoe UI", 11))
-            e.insert(0, value)
-            e.pack(fill="x", padx=16, ipady=4)
-            tk.Label(win, text=hint, fg="#9a9aa4", bg="#1b1b20",
-                     font=("Segoe UI", 8)).pack(anchor="w", padx=16, pady=(2, 0))
-            return e
+        BG, FG2, DIM2, FIELD = "#1b1b20", "#f2f2f6", "#9a9aa4", "#2c2c33"
 
-        rec = entry("Record start / stop hotkey", "e.g.  f8  ·  f9  ·  ctrl+alt+space",
-                    self.hotkey)
-        opn = entry("Open + dictate hotkey",
-                    "shows pill & starts listening · e.g.  shift+windows+h",
-                    self.open_hotkey)
+        def place(h):
+            win.geometry("340x%d+%d+%d" % (h, max(0, self._pos[0] - 40),
+                                           max(8, self._pos[1] - h - 12)))
+
+        def fit():
+            win.update_idletasks()
+            sh = ctypes.windll.user32.GetSystemMetrics(1)
+            place(min(win.winfo_reqheight() + 10, sh - 20))
+
+        def entry(parent, label, hint, value, show=None):
+            lbl = tk.Label(parent, text=label, fg=FG2, bg=BG,
+                           font=("Segoe UI", 9, "bold"))
+            lbl.pack(anchor="w", padx=16, pady=(6, 1))
+            e = tk.Entry(parent, bg=FIELD, fg=FG2, insertbackground=FG2,
+                         relief="flat", font=("Segoe UI", 10), show=show)
+            e.insert(0, value)
+            e.pack(fill="x", padx=16, ipady=2)
+            hl = tk.Label(parent, text=hint, fg=DIM2, bg=BG,
+                          font=("Segoe UI", 8))
+            if hint:
+                hl.pack(anchor="w", padx=16, pady=(1, 0))
+            return e, hl, lbl
+
+        rec, _, _ = entry(win, "Record start / stop hotkey",
+                          "e.g.  f8  ·  f9  ·  ctrl+alt+space", self.hotkey)
+        opn, _, _ = entry(win, "Open + dictate hotkey",
+                          "shows pill & starts listening · e.g.  shift+windows+h",
+                          self.open_hotkey)
 
         autostart = tk.BooleanVar(value=os.path.exists(STARTUP_LNK))
         tk.Checkbutton(win, text="Start with Windows", variable=autostart,
-                       fg="#f2f2f6", bg="#1b1b20", selectcolor="#2c2c33",
-                       activebackground="#1b1b20", activeforeground="#f2f2f6",
+                       fg=FG2, bg=BG, selectcolor=FIELD,
+                       activebackground=BG, activeforeground=FG2,
                        font=("Segoe UI", 9), relief="flat").pack(anchor="w",
-                                                                  padx=12, pady=(8, 0))
-        err = tk.Label(win, text="", fg="#ff453a", bg="#1b1b20", font=("Segoe UI", 8))
+                                                                  padx=12, pady=(6, 0))
+
+        # ---------- AI Refine ----------
+        tk.Frame(win, bg=FIELD, height=1).pack(fill="x", padx=16, pady=(8, 0))
+        tk.Label(win, text="AI REFINE", fg="#4f8cff", bg=BG,
+                 font=("Segoe UI", 9, "bold")).pack(anchor="w", padx=16, pady=(8, 0))
+        refine_var = tk.BooleanVar(value=bool(self.cfg.get("refine")))
+        tk.Checkbutton(win, text="Refine my speech with AI", variable=refine_var,
+                       fg=FG2, bg=BG, selectcolor=FIELD,
+                       activebackground=BG, activeforeground=FG2,
+                       font=("Segoe UI", 9, "bold"), relief="flat").pack(
+                           anchor="w", padx=12, pady=(2, 0))
+        tk.Label(win, text="Fixes grammar & repetitions, restores words written\n"
+                           "in the wrong language — keeps your exact meaning.",
+                 fg=DIM2, bg=BG, font=("Segoe UI", 8), justify="left").pack(
+                     anchor="w", padx=16)
+
+        # drafts so switching providers doesn't lose typed keys/models
+        keys = dict(self.cfg.get("keys") or {})
+        models = dict(self.cfg.get("models") or {})
+        prov0 = self.cfg.get("provider", "gemini")
+        if prov0 not in PROVIDERS:
+            prov0 = "gemini"
+        prov_var = tk.StringVar(value=PROVIDERS[prov0]["label"])
+        label_to_key = {v["label"]: k for k, v in PROVIDERS.items()}
+
+        prow = tk.Frame(win, bg=BG)
+        prow.pack(fill="x", padx=16, pady=(6, 0))
+        tk.Label(prow, text="Provider", fg=FG2, bg=BG,
+                 font=("Segoe UI", 9, "bold")).pack(side="left")
+        om = tk.OptionMenu(prow, prov_var, *[v["label"] for v in PROVIDERS.values()])
+        om.config(bg=FIELD, fg=FG2, activebackground="#3a3a44", activeforeground=FG2,
+                  relief="flat", font=("Segoe UI", 9), highlightthickness=0,
+                  cursor="hand2", width=22)
+        om["menu"].config(bg=FIELD, fg=FG2, activebackground="#4f8cff",
+                          activeforeground="#ffffff", relief="flat",
+                          font=("Segoe UI", 9))
+        om.pack(side="right")
+
+        key_e, key_hint, _ = entry(win, "API key", PROVIDERS[prov0]["key_hint"],
+                                   keys.get(prov0, ""), show="•")
+        model_e, _, _ = entry(win, "Model", "",
+                              models.get(prov0) or PROVIDERS[prov0]["model"])
+        url_frame = tk.Frame(win, bg=BG)
+        url_e, _, _ = entry(url_frame, "Base URL",
+                            "any /v1 endpoint · Ollama, LM Studio, vLLM…",
+                            self.cfg.get("custom_url", ""))
+        pause_e, _, pause_lbl = entry(win, "Pause split (seconds)",
+                                      "long speech is transcribed chunk-by-chunk at pauses",
+                                      str(self.cfg.get("pause_secs", DEFAULT_PAUSE_SECS)))
+
+        links_row = tk.Frame(win, bg=BG)
+        links_row.pack(anchor="w", padx=16, pady=(4, 0))
+        key_link = tk.Label(links_row, text="Get API key ↗", fg="#4f8cff", bg=BG,
+                            font=("Segoe UI", 8, "underline"), cursor="hand2")
+        key_link.pack(side="left")
+        tk.Label(links_row, text="   ·   ", fg="#5a5a64", bg=BG,
+                 font=("Segoe UI", 8)).pack(side="left")
+        guide = tk.Label(links_row, text="Setup guide ↗", fg="#4f8cff", bg=BG,
+                         font=("Segoe UI", 8, "underline"), cursor="hand2")
+        guide.pack(side="left")
+        guide.bind("<Button-1>",
+                   lambda e: webbrowser.open(REPO_URL + "#ai-refine-setup"))
+
+        def cur_key():
+            return label_to_key[prov_var.get()]
+
+        def stash():
+            k = cur_key()
+            keys[k] = key_e.get().strip()
+            models[k] = model_e.get().strip()
+
+        def refresh(*_):
+            k = cur_key()
+            info = PROVIDERS[k]
+            key_hint.config(text=info["key_hint"])
+            if info["key_url"]:
+                key_link.pack(side="left", before=guide.master.winfo_children()[1])
+                key_link.bind("<Button-1>",
+                              lambda e, u=info["key_url"]: webbrowser.open(u))
+            else:
+                key_link.pack_forget()
+            key_e.delete(0, "end")
+            key_e.insert(0, keys.get(k, ""))
+            model_e.delete(0, "end")
+            model_e.insert(0, models.get(k) or info["model"])
+            if k == "custom":
+                url_frame.pack(fill="x", before=pause_lbl)
+            else:
+                url_frame.pack_forget()
+            fit()
+
+        prov_var.trace_add("write", lambda *_: (stash(), refresh()))
+        refresh()
+
+        err = tk.Label(win, text="", fg="#ff453a", bg=BG, font=("Segoe UI", 8))
         err.pack(anchor="w", padx=16)
 
         def apply():
@@ -794,6 +1191,28 @@ class App:
                         pass
             self.hotkey, self.open_hotkey = new_rec, new_opn
             self.cfg["hotkey"], self.cfg["open_hotkey"] = new_rec, new_opn
+            # AI Refine settings
+            stash()
+            prov = cur_key()
+            if refine_var.get():
+                if prov == "custom":
+                    if not url_e.get().strip():
+                        err.config(text="Custom provider needs a Base URL")
+                        return
+                elif not keys.get(prov, "").strip():
+                    err.config(text="Enter an API key for %s (or turn refine off)"
+                               % PROVIDERS[prov]["label"])
+                    return
+            try:
+                pause = min(10.0, max(1.0, float(pause_e.get().strip())))
+            except Exception:
+                pause = DEFAULT_PAUSE_SECS
+            self.cfg["refine"] = bool(refine_var.get())
+            self.cfg["provider"] = prov
+            self.cfg["keys"] = keys
+            self.cfg["models"] = models
+            self.cfg["custom_url"] = url_e.get().strip()
+            self.cfg["pause_secs"] = pause
             save_config(self.cfg)
             try:
                 set_autostart(autostart.get())
@@ -804,7 +1223,7 @@ class App:
         tk.Button(win, text="Save", command=apply, bg="#4f8cff", fg="#ffffff",
                   relief="flat", font=("Segoe UI", 10, "bold"),
                   activebackground="#4f8cff", activeforeground="#ffffff",
-                  cursor="hand2").pack(fill="x", padx=16, pady=(6, 10), ipady=3)
+                  cursor="hand2").pack(fill="x", padx=16, pady=(4, 8), ipady=3)
 
         # ---------- about / credits ----------
         tk.Frame(win, bg="#2c2c33", height=1).pack(fill="x", padx=16)
@@ -835,6 +1254,7 @@ class App:
                  font=("Segoe UI", 8)).pack(side="left")
         link(links, "Developer", DEV_URL)
 
+        fit()
         win.grab_set()
         rec.focus_set()
         win.update_idletasks()
@@ -862,8 +1282,9 @@ class App:
                         elif self.state == "listening":
                             self.stop_rec()
                     elif ev == "cancel":
-                        if self.state == "listening":
+                        if self.state in ("listening", "busy"):
                             self.stop_rec(cancel=True)
+                            self._flash("Cancelled", DIM)
                     elif ev == "showhide":
                         # one-key dictation: show pill + start listening;
                         # press again while listening -> stop and type
@@ -879,18 +1300,35 @@ class App:
                     elif ev == "quit":
                         self.quit()
                         return
-                    elif isinstance(ev, tuple) and ev[0] == "done":
-                        _, err, _text = ev
-                        self.state = "idle"
-                        if err:
-                            self._flash(err, ERR if err.startswith("Error") else DIM, 4)
-                        else:
-                            self._flash("Voice Transcribed", OK)
+                    elif isinstance(ev, tuple) and ev[0] == "chunk":
+                        _, sess, text = ev
+                        if sess == self._session:
+                            self._pending = max(0, self._pending - 1)
+                            self._deliver(text)
+                    elif isinstance(ev, tuple) and ev[0] == "chunk_err":
+                        _, sess, err = ev
+                        if sess == self._session:
+                            self._pending = max(0, self._pending - 1)
+                            self._flash(err, ERR, 4)
+                    elif isinstance(ev, tuple) and ev[0] == "finalize":
+                        _, sess, text, err = ev
+                        if sess == self._session:
+                            self._pending = max(0, self._pending - 1)
+                            self._finalize(text, err)
             except queue.Empty:
                 pass
 
             t = time.time()
             if self.state == "listening":
+                # pause-split: after a natural silence gap, ship the chunk
+                # and keep recording (prevents oversized API requests)
+                try:
+                    pause = float(self.cfg.get("pause_secs", DEFAULT_PAUSE_SECS))
+                except Exception:
+                    pause = DEFAULT_PAUSE_SECS
+                if (self._voice_seen and self._last_voice
+                        and t - self._last_voice > pause):
+                    self._flush_chunk(final=False)
                 inst = min(1.0, self.raw_level * 14.0)
                 for i in range(NBARS):
                     wave = 0.55 + 0.45 * math.sin(t * 7 + i * 0.9) ** 2
